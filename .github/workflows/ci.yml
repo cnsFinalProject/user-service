@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: cnsFinalProject/infrastructure/.github/workflows/reusable-service-ci.yml@develop
+    uses: cnsFinalProject/infrastructure/.github/workflows/reusable-service-ci.yml@5d1bad71677a575d6bc9e86b4844272fe9da713f
     with:
       service-name: user-service
+      use-default-java-image: true
