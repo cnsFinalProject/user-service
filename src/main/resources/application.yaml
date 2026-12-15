@@ -1,3 +1,72 @@
 spring:
   application:
     name: user-service
+  threads:
+    virtual:
+      enabled: false
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+  datasource:
+    url: ${DB_URL:jdbc:mariadb://localhost:3307/user}
+    username: ${DB_USERNAME:user}
+    password: ${DB_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+
+  cloud:
+    openfeign:
+      client:
+        config:
+          # 모든 내부 호출의 기본값. 대상별로 다르게 줄 때는 default 옆에 @FeignClient의 name으로 적는다.
+          # 예) document: read-timeout: 5000  (원문 PDF 만들기)
+          default:
+            connect-timeout: 1000
+            read-timeout: 2000
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+    consumer:
+      group-id: ${spring.application.name}
+      auto-offset-reset: earliest
+
+server:
+  port: ${SERVER_PORT:8081}
+  shutdown: graceful
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  default-produces-media-type: application/json
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logging:
+  pattern:
+    correlation: "[%X{traceId:-}] "
+
+nod:
+  outbox:
+    relay-delay-ms: 1000
+    batch-size: 100
+    send-timeout-ms: 5000

@@ -1,0 +1,16 @@
+nod:
+  outbox:
+    # 테스트에서는 OutboxRelay.publishPending()을 직접 부른다.
+    relay-delay-ms: 3600000
+
+test:
+  # FeignTest가 가짜 서비스 주소로 바꾼다. 다른 테스트에서는 부르지 않는다.
+  downstream-url: http://localhost:1
+
+spring:
+  cloud:
+    openfeign:
+      client:
+        config:
+          downstream:
+            read-timeout: 500

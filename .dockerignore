@@ -1,0 +1,4 @@
+.gradle
+.idea
+src
+!build/libs/*.jar
