@@ -15,11 +15,11 @@ Java 17과 Gradle Wrapper를 적용할 때의 명령입니다.
 
 macOS·Linux에서는 `./gradlew build`, `./gradlew bootRun`을 사용합니다.
 
-| 서비스 | 기존 로컬 포트 참고 | 상태 확인 |
+| 서비스 | 로컬 포트(`local` 프로필) | 상태 확인 |
 | --- | --- | --- |
 | `user-service` | 8081 | Actuator 구성 후 `/actuator/health` |
 
-실행 포트는 `SERVER_PORT`로 조정할 수 있습니다. 로컬 설정과 연동 기동 방법은 실행 골격 구현 때 맞춥니다.
+`local` 프로필은 이 포트로 뜹니다. gateway의 local 설정이 이 포트로 요청을 보냅니다. 다른 포트가 필요하면 `SERVER_PORT`를 줍니다.
 
 ## DB (로컬)
 
