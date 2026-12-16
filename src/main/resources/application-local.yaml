@@ -1,0 +1,13 @@
+# 로컬: infrastructure/local Compose의 앱 MariaDB에 붙는다. 비밀번호는 그 폴더 .env의 LOCAL_DB_PASSWORD를 실행 환경 변수로 준다
+spring:
+  datasource:
+    url: jdbc:mariadb://localhost:${LOCAL_DB_PORT:3307}/user_db
+    username: user_app
+    password: ${LOCAL_DB_PASSWORD}
+  flyway:
+    # 표를 만들고 고치는 건 Flyway 전용 계정만 한다. 서비스 계정(user_app)은 데이터만 읽고 쓴다
+    user: user_mig
+    password: ${LOCAL_DB_PASSWORD}
+server:
+  # gateway local 프로필의 USER_URL 주소와 같은 포트. 배포는 기본값 8080을 쓴다
+  port: 8081
