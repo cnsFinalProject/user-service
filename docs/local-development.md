@@ -17,7 +17,7 @@ macOS·Linux에서는 `./gradlew build`, `./gradlew bootRun`을 사용합니다.
 
 | 서비스 | 로컬 포트(`local` 프로필) | 상태 확인 |
 | --- | --- | --- |
-| `user-service` | 8081 | Actuator 구성 후 `/actuator/health` |
+| `user-service` | 8089 | Actuator 구성 후 `/actuator/health` |
 
 `local` 프로필은 이 포트로 뜹니다. gateway의 local 설정이 이 포트로 요청을 보냅니다. 다른 포트가 필요하면 `SERVER_PORT`를 줍니다.
 

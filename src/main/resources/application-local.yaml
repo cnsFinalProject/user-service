@@ -10,4 +10,4 @@ spring:
     password: ${LOCAL_DB_PASSWORD}
 server:
   # gateway local 프로필의 USER_URL 주소와 같은 포트. 배포는 기본값 8080을 쓴다
-  port: 8081
+  port: 8089
