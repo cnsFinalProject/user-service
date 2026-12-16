@@ -1,3 +1,9 @@
 spring:
   application:
     name: user-service
+  datasource:
+    hikari:
+      # DB 기본값(CURRENT_TIMESTAMP · ON UPDATE)으로 채워지는 시각 열도 UTC로 들어가게 세션 시간대를 맞춘다
+      connection-init-sql: SET time_zone = '+00:00'
+  jpa:
+    open-in-view: false
