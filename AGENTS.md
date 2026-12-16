@@ -34,7 +34,7 @@ user-service는 바로바로의 서비스별 독립 저장소다. 이 서비스�
 
 Java 21, Spring Boot 4.2.0, Spring Cloud 2026.0.0, Gradle 9.9.4(Groovy)다. 버전은 서비스마다 따로 올리지 않는다.
 
-공통 코드는 `common` 저장소의 라이브러리를 JitPack으로 받는다. `common-messaging` 하나를 받으면 `common-web`, `common-core`도 같이 들어온다. `com.br.common` 코드는 서비스 저장소에서 고치지 않는다. 고칠 일이 생기면 `common` 저장소에 PR을 올리고 새 태그를 받아 쓴다. 공통 표를 만드는 `V1__common_tables.sql`은 `common-messaging/sql/`의 기준 파일을 자기 `db/migration`에 그대로 복사해 둔다.
+공통 코드는 `common` 저장소의 라이브러리를 JitPack으로 받는다. `common-messaging` 하나를 받으면 `common-web`, `common-core`도 같이 들어온다. admin은 이벤트를 쓰지 않아 `common-web`만 받는다. `com.br.common` 코드는 서비스 저장소에서 고치지 않는다. 고칠 일이 생기면 `common` 저장소에 PR을 올리고 새 태그를 받아 쓴다. 공통 표를 만드는 `V1__common_tables.sql`은 `common-messaging/sql/`의 기준 파일을 자기 `db/migration`에 그대로 복사해 둔다(admin 제외).
 
 패키지는 `com.br.<서비스>` 아래에 역할별로 나눈다.
 
@@ -103,7 +103,7 @@ API 명세의 공통 규칙 탭을 코드로 옮기면 다음과 같다.
 JPA와 Flyway를 쓰고 다음 다섯 가지를 지킨다.
 
 1. 상태 바꾸기는 `@Modifying` 업데이트 쿼리에 `where status = :from`을 걸고 `ConditionalUpdate.require`로 확인한다. 협상 차례처럼 version을 대조하는 곳만 `@Version`을 쓴다.
-2. 표는 Flyway SQL로 만든다. V1은 공통 표, 서비스 표는 V2부터다. 한 번 develop에 들어간 마이그레이션 파일은 고치지 않고 새 번호로 더한다.
+2. 표는 Flyway SQL로 만든다. V1은 공통 표, 서비스 표는 V2부터다. 공통 표가 없는 admin은 V1부터 자기 표다. 한 번 develop에 들어간 마이그레이션 파일은 고치지 않고 새 번호로 더한다.
 3. open-in-view는 꺼져 있다. 응답 DTO는 서비스 계층 트랜잭션 안에서 다 만든다.
 4. 다른 엔티티는 id로만 참조한다. `@ManyToOne`, `@OneToMany`는 쓰기 전에 리뷰에서 먼저 이야기한다.
 5. 중복 키로 막는 저장은 `insert ignore`로 넣고 바뀐 줄 수로 판단하거나 별도 트랜잭션에서 한다.
