@@ -15,6 +15,18 @@ java {
 
 repositories {
 	mavenCentral()
+	maven { url 'https://jitpack.io' } // common 라이브러리
+}
+
+ext {
+	set('springCloudVersion', '2026.0.0') // Spring Boot 4.2.x 와 짝
+	set('commonVersion', 'v0.3.0')        // cnsFinalProject/common 태그
+}
+
+dependencyManagement {
+	imports {
+		mavenBom "org.springframework.cloud:spring-cloud-dependencies:${springCloudVersion}"
+	}
 }
 
 dependencies {
@@ -24,6 +36,15 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
 	implementation 'org.flywaydb:flyway-mysql'
+
+	// common 라이브러리 (core·web·messaging 다 들어옴)
+	implementation "com.github.cnsFinalProject.common:common-messaging:${commonVersion}"
+	// common이 compileOnly로 쓰는 것 → 서비스가 직접 넣어야 함
+	implementation 'org.springframework.cloud:spring-cloud-starter-openfeign'
+	implementation 'org.springframework.boot:spring-boot-starter-kafka'
+	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.0'
+	implementation 'net.javacrumbs.shedlock:shedlock-spring:7.12.0'
+	implementation 'net.javacrumbs.shedlock:shedlock-provider-jdbc-template:7.12.0'
 	compileOnly 'org.projectlombok:lombok'
 	runtimeOnly 'org.mariadb.jdbc:mariadb-java-client'
 	annotationProcessor 'org.projectlombok:lombok'
