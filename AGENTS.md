@@ -32,7 +32,7 @@ user-service는 바로바로의 서비스별 독립 저장소다. 이 서비스�
 
 ## 2. 프로젝트 모양
 
-Java 21, Spring Boot 4.1.3, Spring Cloud 2025.1.5, Gradle 9.9.4(Groovy)다. 버전은 서비스마다 따로 올리지 않는다.
+Java 21, Spring Boot 4.2.0, Spring Cloud 2026.0.0, Gradle 9.9.4(Groovy)다. 버전은 서비스마다 따로 올리지 않는다.
 
 공통 코드는 `common` 저장소의 라이브러리를 JitPack으로 받는다. `common-messaging` 하나를 받으면 `common-web`, `common-core`도 같이 들어온다. `com.br.common` 코드는 서비스 저장소에서 고치지 않는다. 고칠 일이 생기면 `common` 저장소에 PR을 올리고 새 태그를 받아 쓴다. 공통 표를 만드는 `V1__common_tables.sql`은 `common-messaging/sql/`의 기준 파일을 자기 `db/migration`에 그대로 복사해 둔다.
 
