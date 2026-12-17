@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="user local" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="com.br.user.UserServiceApplication" />
+    <module name="user-service.main" />
+    <option name="VM_PARAMETERS" value="-Dspring.profiles.active=local" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>
