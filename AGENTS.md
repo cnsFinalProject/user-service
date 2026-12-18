@@ -49,6 +49,25 @@ Java 21, Spring Boot 4.2.0, Spring Cloud 2026.0.0, Gradle 9.9.4(Groovy)다. 버�
 | `client` | 다른 서비스의 내부 API(OpenFeign)와 외부 API(RestClient)를 부르는 코드 |
 | `config` | 설정 클래스 |
 
+클래스 이름은 다음처럼 짓는다.
+
+| 종류 | 이름 | 예 |
+|---|---|---|
+| 엔티티 | 접미사 없이 대상 이름 | `Contract`, `Offer`, `ChangeRequest` |
+| 상태 enum | 대상 + `Status`, 엔티티 안에 넣지 않고 따로 둔다 | `ContractStatus`, `OfferStatus` |
+| 그 밖의 enum | 값이 뜻하는 것. `Enum`을 붙이지 않는다 | `EndReason`, `RepaymentType` |
+| 리포지토리 | 엔티티 + `Repository` | `ContractRepository` |
+| 컨트롤러, 서비스 | API 명세 API 목록 탭의 영역 + `Controller`, `Service` | `ContractQueryController`(목록·상세), `ConnectService`(연결) |
+| 요청 DTO | 대상 + 동작 + `Request` | `OfferProposeRequest` |
+| 응답 DTO | 대상 + `Response`. 명세 공통 데이터 정의에 이름이 있으면 그 이름에 붙인다 | `ContractCardResponse`, `OfferResponse`, `ContractListResponse` |
+| 다른 서비스 호출 | 상대 서비스 + `Client` | `UserClient`, `TradeClient` |
+| 서비스 오류 코드 | 서비스 + `ErrorCode` | `ContractErrorCode` |
+| 이벤트 | 보내는 본문은 이벤트 이름 + `Event`, 받는 쪽은 이벤트 이름 + `Listener` | `DisburseRequestedEvent`(contract가 보냄), `DisburseRequestedListener`(trade가 받음) |
+
+응답 DTO에 `Response`를 붙이는 것은 명세의 객체 이름(`Offer`, `ChangeRequest`)이 엔티티 이름과 겹치기 때문이다.
+
+엔티티의 필드 이름은 칸 이름을 옮기지 않고 API 명세의 이름으로 짓는다. 칸 이름은 `@Column(name = ...)`에만 적는다. 예를 들어 `crdtr_sn`은 `lenderId`, `stts_cd`는 `status`, `doc_no`는 `contractNo`다. 명세에 이름이 없는 칸은 뜻을 풀어 영어로 짓는다.
+
 의존성 주입은 생성자 주입만 쓴다(`@RequiredArgsConstructor` 가능). 필드에 `@Autowired`를 붙이지 않는다. Lombok은 `@Getter`, `@RequiredArgsConstructor`, `@Builder`, `@Slf4j` 정도만 쓰고 엔티티에 `@Setter`, `@Data`는 쓰지 않는다. 엔티티의 값은 이름이 있는 메서드로 바꾼다(예: `contract.cancel()`).
 
 들여쓰기는 Java 4칸, YAML과 Gradle 2칸이다. 인프라 저장소의 `.editorconfig`를 각 저장소에 같이 둔다.
@@ -118,11 +137,27 @@ JPA와 Flyway를 쓰고 다음 다섯 가지를 지킨다.
 ## 8. 서비스끼리 주고받기
 
 - 이벤트는 `EventPublisher.publish`로만 보낸다. `KafkaTemplate`을 서비스 코드에서 직접 부르지 않는다. 업무 데이터와 outbox 줄이 한 트랜잭션으로 저장되고, 발행기는 Kafka가 받았다고 답한 뒤에만 보냄으로 바꾼다.
-- 토픽 이름은 명세 이벤트 이름 그대로, 키는 contractId나 userId, 본문은 명세 내용 칸 필드만 담는다. eventId와 traceId는 Kafka 헤더에 들어간다.
+- 토픽 이름은 명세 이벤트 이름 그대로다. 소문자와 하이픈으로 쓰고 서비스 이름이나 환경 이름을 붙이지 않는다. 새 이벤트는 `<대상>-<과거형>`으로 짓고(예: `contract-concluded`) 명세에 먼저 넣는다.
+- 키는 명세 이벤트 탭의 Method 칸에 적힌 값이다. 계약 이벤트는 contractId, 회원 이벤트는 userId다. 같은 토픽에서 같은 계약의 이벤트는 키가 같아야 보낸 순서대로 받는다.
+- 헤더는 `eventId`(UUID)와 `traceId` 둘이고 common이 싣는다. 본문은 명세 내용 칸의 필드만 담은 JSON이고, 감싸는 공통 객체를 두지 않는다. 값 형식은 3장과 같다(금액 원 단위 정수, 시각 UTC, 날짜 한국 날짜, 코드 UPPER_SNAKE, 값이 없으면 null).
+- 이벤트 필드는 더하기만 하고, 받는 쪽은 모르는 필드를 무시한다. 이름을 바꾸거나 지워야 하면 `<이름>-v2` 새 이벤트를 명세에 더한다.
+- 이벤트를 받는 서비스는 `application.yaml`에 다음 두 줄을 둔다. group id가 서비스마다 달라야 한 토픽을 여러 서비스가 각자 받는다. `earliest`는 읽은 위치 기록이 없을 때(처음 뜰 때, 기록 만료) 토픽에 남은 가장 오래된 메시지부터 읽게 해서 먼저 뜬 서비스가 보낸 이벤트를 놓치지 않게 한다.
+
+  ```yaml
+  spring:
+    kafka:
+      consumer:
+        group-id: ${spring.application.name}
+        auto-offset-reset: earliest
+  ```
+
+- `@KafkaListener`에는 `topics`만 적고 `id`, `groupId`를 적지 않는다. 적으면 위 group id보다 앞선다.
 - 이벤트를 받는 쪽은 처음에 `ProcessedEvents.firstTime`으로 중복을 거른다. 업무 처리와 이 기록은 한 트랜잭션이다. 같은 이벤트가 두 번 와도 결과가 같아야 하고, 늦게 온 옛 이벤트가 최신 상태를 덮으면 안 된다.
-- 처리에 실패한 이벤트는 3번 다시 해 보고 `<토픽>.DLT`로 간다.
-- 이벤트 필드는 더하기만 한다. 이름을 바꾸거나 지우지 않는다.
+- 처리에 실패한 이벤트는 3번 다시 해 보고 `<토픽>.DLT`로 간다. `eventId` 헤더가 없는 메시지는 다시 해 보지 않고 바로 DLT로 간다.
+- outbox의 보낸 줄은 7일, 처리 기록은 14일 지나면 지운다. 처리 기록은 토픽 보관 기간(72시간)과 읽은 위치 기록이 남는 기간(7일)보다 길게 둬야 다시 읽은 메시지를 거른다.
+- common을 쓰지 않는 ai도 같은 헤더와 본문 형식으로 보내고, 받을 때 `eventId`로 중복을 거른다.
 - 내부 API는 명세의 내부·비동기 인터페이스 탭에 있는 것만 OpenFeign으로 만든다. 호출 시간 제한은 연결 1초, 응답 2초이고 재시도하지 않는다. 상대가 답하지 않으면 503 `UPSTREAM_UNAVAILABLE`로 바뀐다.
+- 서비스끼리 부를 때는 `X-Service-Token` 헤더에 서비스 토큰을 싣고, 받는 쪽은 `/internal/**`에서 확인한다. 둘 다 common이 하므로 서비스는 환경 변수 `SERVICE_TOKEN`만 넣는다. Feign을 쓰지 않고 부르는 곳(ai, 운영자 직접 호출)은 헤더를 직접 싣는다.
 - 외부 API(포트원, 카카오, 모의 오픈뱅킹)는 RestClient로 부른다. 모의 오픈뱅킹을 부르는 곳은 trade 하나다.
 
 ## 9. 로그
@@ -183,6 +218,7 @@ API 메시지, 알림, PDF에 들어가는 문장은 다음을 지킨다.
 - 이슈 하나에 담당자 한 명이다. 이슈 제목은 `[WBS번호] 작업명`이다.
 - 브랜치는 `feat/`, `fix/`, `refactor/`, `docs/`, `chore/` 뒤에 WBS 번호와 영어 소문자·숫자·하이픈 작업명을 붙인다(예: `feat/2.3.1-task-name`).
 - 커밋 첫 줄은 `[Add|Fix|Refactor|Docs]_WBS번호/요약`이다. 다음 줄부터 바뀐 내용을 목록으로 적는다.
+- 커밋 하나에는 한 가지 변경만 담는다. 기능은 엔티티와 리포지토리, 서비스와 DTO, 컨트롤러 순서로 만들고, 한 단계가 끝나 빌드와 테스트가 통과할 때마다 커밋한다. 테스트는 확인하는 코드와 같은 커밋에 넣는다.
 - PR은 `develop`으로 연다. PR 하나는 이슈 하나다. 제목은 이슈와 같게, 본문에 `Closes #이슈번호`, 검증 내용, 다른 서비스 영향을 적는다. `main`과 `develop`에 직접 push하지 않는다.
 - 리뷰는 서비스 변경이면 작성자가 아닌 BE 팀원에게, 인프라와 워크플로 변경이면 클라우드 담당에게, 기획과 요구사항 변경이면 PM에게 요청한다.
 - 병합 기준은 리뷰 승인 1건 이상과 `pr-rules` 통과다. 커밋은 디스코드 `#커밋현황`, 병합은 `#머지현황`에 공유한다.
@@ -194,4 +230,5 @@ API 메시지, 알림, PDF에 들어가는 문장은 다음을 지킨다.
 |---|---|
 | 서비스별 포트와 DB 이름 | infrastructure 저장소 로컬 Compose |
 | 토큰 서명 방식, 세션 확인, 로그아웃 처리 | gateway, user 담당이 맞춘 결과 |
+| Kafka 토픽 파티션 수, 자동 생성 여부 | 인프라 담당(WBS 2.2.8). 브로커가 1대라 복제는 1이고, 보관은 72시간으로 정해져 있다 |
 <!-- 공통 규칙 끝 -->
