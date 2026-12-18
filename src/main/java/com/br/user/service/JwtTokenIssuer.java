@@ -1,0 +1,83 @@
+package com.br.user.service;
+
+import com.br.user.dto.TokenPair;
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.security.interfaces.RSAPrivateKey;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.Date;
+import java.util.HexFormat;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
+/**
+ * gateway-service(SecurityConfig · AuthHeaderFilter) 규격에 맞춘 RS256 JWT 발급기.
+ * 필수 클레임: sub(주체 ID), typ(SIGNUP | ONBOARDING | USER), iat, exp.
+ */
+@Component
+@RequiredArgsConstructor
+public class JwtTokenIssuer {
+
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
+    private final RSAPrivateKey jwtSigningPrivateKey;
+    private final Clock clock;
+
+    /**
+     * API-USR-02 가입 요청 전용 TokenPair(typ=SIGNUP)를 발급한다.
+     * gateway의 AuthHeaderFilter는 typ=SIGNUP 토큰의 sub를 X-Signup-Id 헤더로 변환해 넘긴다.
+     */
+    public TokenPair issueSignupTokens(String signupId, Duration ttl) {
+        Instant now = Instant.now(clock);
+        Instant expiresAt = now.plus(ttl);
+
+        JWTClaimsSet claims = new JWTClaimsSet.Builder()
+            .subject(signupId)
+            .claim("typ", "SIGNUP")
+            .issueTime(Date.from(now))
+            .expirationTime(Date.from(expiresAt))
+            .build();
+
+        String accessToken = sign(claims);
+        String refreshToken = generateOpaqueRefreshToken();
+        return new TokenPair(accessToken, refreshToken, ttl.toSeconds());
+    }
+
+    /** Refresh Token을 Valkey에 안전하게 보관하기 위한 SHA-256 16진수 해시. */
+    public String hashRefreshToken(String refreshToken) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hashed = digest.digest(refreshToken.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hashed);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 알고리즘을 사용할 수 없습니다.", e);
+        }
+    }
+
+    private String sign(JWTClaimsSet claims) {
+        try {
+            SignedJWT jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.RS256), claims);
+            jwt.sign(new RSASSASigner(jwtSigningPrivateKey));
+            return jwt.serialize();
+        } catch (JOSEException e) {
+            throw new IllegalStateException("JWT 서명에 실패했습니다.", e);
+        }
+    }
+
+    private static String generateOpaqueRefreshToken() {
+        byte[] bytes = new byte[32];
+        SECURE_RANDOM.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+}
