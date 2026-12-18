@@ -7,3 +7,13 @@ spring:
       connection-init-sql: SET time_zone = '+00:00'
   jpa:
     open-in-view: false
+  data:
+    redis:
+      # 배포는 ElastiCache Serverless for Valkey(VALKEY_SSL=true), 로컬은 infrastructure/local Compose의 valkey
+      host: ${VALKEY_HOST:localhost}
+      port: ${VALKEY_PORT:6379}
+      password: ${VALKEY_PASSWORD:}
+      ssl:
+        enabled: ${VALKEY_SSL:false}
+      connect-timeout: 1s
+      timeout: 1s
