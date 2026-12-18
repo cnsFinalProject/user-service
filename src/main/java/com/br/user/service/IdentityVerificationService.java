@@ -17,7 +17,7 @@ public class IdentityVerificationService {
     private final IdentityVerificationClient identityVerificationClient;
 
     public VerifiedIdentity verifyForSignup(String identityVerificationId) {
-        // TODO: WBS 3.2.1 — 포트원 결과 조회(외부 호출은 트랜잭션 밖) 및 성년·CI 검증
+        // TODO: WBS 3.2.1 — 외부 호출(트랜잭션 밖) 후 인증 완료 여부(VERIFIED) · 성년 · CI 유효성 및 인증 결과 재사용 차단 검증
         return identityVerificationClient.verify(identityVerificationId);
     }
 
