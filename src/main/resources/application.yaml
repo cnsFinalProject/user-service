@@ -17,3 +17,10 @@ spring:
         enabled: ${VALKEY_SSL:true}
       connect-timeout: 1s
       timeout: 1s
+
+portone:
+  base-url: ${PORTONE_BASE_URL:https://api.portone.io}
+  api-secret: ${PORTONE_API_SECRET:}
+  store-id: ${PORTONE_STORE_ID:}
+  connect-timeout: 3s
+  read-timeout: 10s

@@ -17,7 +17,8 @@ public class IdentityVerificationService {
     private final IdentityVerificationClient identityVerificationClient;
 
     public VerifiedIdentity verifyForSignup(String identityVerificationId) {
-        // TODO: WBS 3.2.1 — 외부 호출(트랜잭션 밖) 후 인증 완료 여부(VERIFIED) · 성년 · CI 유효성 및 인증 결과 재사용 차단 검증
+        // TODO(결정필요): WBS 3.2.1 — IdentityVerificationRejectedException을 API 명세 오류 코드(BusinessException)로 변환하고,
+        // 외부 호출(트랜잭션 밖) 후 성년 · CI 유효성 및 인증 결과 재사용 차단 검증을 수행한다.
         return identityVerificationClient.verify(identityVerificationId);
     }
 
