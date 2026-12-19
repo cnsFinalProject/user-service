@@ -84,7 +84,7 @@ class SignupControllerTest {
     }
 
     @Test
-    void 회원가입_시작_시_비밀번호_정책을_위반하면_400_PASSWORD_POLICY를_반환한다() throws Exception {
+    void 회원가입_시작_시_비밀번호_정책을_위반하면_422_PASSWORD_POLICY를_반환한다() throws Exception {
         when(signupService.startSignup(any()))
             .thenThrow(new BusinessException(UserErrorCode.PASSWORD_POLICY));
 
@@ -97,8 +97,26 @@ class SignupControllerTest {
                       "passwordConfirm": "weak"
                     }
                     """))
-            .andExpect(status().isBadRequest())
+            .andExpect(status().isUnprocessableContent())
             .andExpect(jsonPath("$.code").value("PASSWORD_POLICY"));
+    }
+
+    @Test
+    void 회원가입_시작_시_비밀번호_확인이_다르면_422_PASSWORD_CONFIRM_MISMATCH를_반환한다() throws Exception {
+        when(signupService.startSignup(any()))
+            .thenThrow(new BusinessException(UserErrorCode.PASSWORD_CONFIRM_MISMATCH));
+
+        mockMvc.perform(post("/api/v1/auth/signup")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "loginId": "baro2026",
+                      "password": "pass1234!",
+                      "passwordConfirm": "pass1234?"
+                    }
+                    """))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.code").value("PASSWORD_CONFIRM_MISMATCH"));
     }
 
     @Test
