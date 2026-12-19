@@ -34,28 +34,27 @@ class IdentityVerificationTicketRepositoryTest {
     @Mock
     private ValueOperations<String, String> valueOperations;
 
+    private JsonMapper jsonMapper;
     private IdentityVerificationTicketRepository repository;
 
     @BeforeEach
     void setUp() {
-        repository = new IdentityVerificationTicketRepository(stringRedisTemplate, JsonMapper.builder().build());
+        jsonMapper = JsonMapper.builder().build();
+        repository = new IdentityVerificationTicketRepository(stringRedisTemplate, jsonMapper);
     }
 
     @Test
-    @DisplayName("가입 예약이 살아 있으면 단일 Lua로 신규 본인인증 티켓을 발급한다")
+    @DisplayName("가입 예약이 살아 있으면 동적 키 없이 단일 활성 키 Lua로 신규 본인인증 티켓을 발급한다")
     void 가입용_신규_티켓을_원자_발급한다() {
+        String candidateJson = jsonMapper.writeValueAsString(
+            new IdentityVerificationTicket("iv_new001", IdentityVerificationPurpose.SIGNUP, "signup-1", FIXED_NOW)
+        );
         when(stringRedisTemplate.execute(
             eq(IdentityVerificationTicketRepository.ISSUE_SIGNUP_TICKET_SCRIPT),
-            eq(List.of(
-                "{signup}:req:signup-1",
-                "{signup}:identity:active:signup-1",
-                "{signup}:identity:ticket:iv_new001"
-            )),
-            eq("iv_new001"),
+            eq(List.of("{signup}:req:signup-1", "{signup}:identity:active:signup-1")),
             any(String.class),
-            eq("600000"),
-            eq("{signup}:identity:ticket:")
-        )).thenReturn("iv_new001");
+            eq("600000")
+        )).thenReturn(candidateJson);
 
         Optional<String> issued = repository.issueSignupTicket(
             "signup-1",
@@ -70,14 +69,15 @@ class IdentityVerificationTicketRepositoryTest {
     @Test
     @DisplayName("이미 유효한 활성 티켓이 있으면 기존 ID를 그대로 멱등 반환한다")
     void 활성_티켓이_있으면_기존_ID를_멱등_반환한다() {
+        String existingJson = jsonMapper.writeValueAsString(
+            new IdentityVerificationTicket("iv_existing001", IdentityVerificationPurpose.SIGNUP, "signup-1", FIXED_NOW)
+        );
         when(stringRedisTemplate.execute(
             eq(IdentityVerificationTicketRepository.ISSUE_SIGNUP_TICKET_SCRIPT),
             anyList(),
-            eq("iv_new002"),
             any(String.class),
-            eq("600000"),
-            eq("{signup}:identity:ticket:")
-        )).thenReturn("iv_existing001");
+            eq("600000")
+        )).thenReturn(existingJson);
 
         Optional<String> issued = repository.issueSignupTicket(
             "signup-1",
@@ -95,8 +95,6 @@ class IdentityVerificationTicketRepositoryTest {
         when(stringRedisTemplate.execute(
             eq(IdentityVerificationTicketRepository.ISSUE_SIGNUP_TICKET_SCRIPT),
             anyList(),
-            any(),
-            any(),
             any(),
             any()
         )).thenReturn("");
@@ -127,18 +125,18 @@ class IdentityVerificationTicketRepositoryTest {
 
         assertThat(ticket.identityVerificationId()).isEqualTo("iv_gen001");
         verify(valueOperations).set(eq("{identity}:ticket:iv_gen001"), any(String.class), eq(Duration.ofMinutes(10)));
-        assertThat(repository.consumeTicket("iv_gen001", IdentityVerificationPurpose.RESET_PIN, "user-99")).isTrue();
+        assertThat(repository.consumeGeneralTicket("iv_gen001")).isTrue();
     }
 
     @Test
-    @DisplayName("가입용 티켓 소비 시 티켓 키와 활성 포인터를 Lua로 원자 삭제한다")
+    @DisplayName("가입용 티켓 소비 시 기대 ID가 일치할 때만 활성 키를 Lua로 원자 삭제한다")
     void 가입용_티켓을_원자_소비한다() {
         when(stringRedisTemplate.execute(
             eq(IdentityVerificationTicketRepository.CONSUME_SIGNUP_TICKET_SCRIPT),
-            eq(List.of("{signup}:identity:ticket:iv_s001", "{signup}:identity:active:signup-1")),
-            eq("iv_s001")
+            eq(List.of("{signup}:identity:active:signup-1")),
+            eq("\"identityVerificationId\":\"iv_s001\"")
         )).thenReturn(1L);
 
-        assertThat(repository.consumeTicket("iv_s001", IdentityVerificationPurpose.SIGNUP, "signup-1")).isTrue();
+        assertThat(repository.consumeSignupTicket("signup-1", "iv_s001")).isTrue();
     }
 }

@@ -97,8 +97,7 @@ class IdentityVerificationServiceTest {
             inv.getArgument(0, String.class),
             IdentityVerificationPurpose.RESET_PIN,
             "42",
-            FIXED_NOW,
-            FIXED_NOW.plus(IdentityVerificationService.DEFAULT_TICKET_TTL)
+            FIXED_NOW
         ));
 
         IdentityVerificationTicket ticket = identityVerificationService.issueGeneral(
