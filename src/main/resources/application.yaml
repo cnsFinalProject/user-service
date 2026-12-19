@@ -7,6 +7,16 @@ spring:
       connection-init-sql: SET time_zone = '+00:00'
   jpa:
     open-in-view: false
+  data:
+    redis:
+      # 배포는 ElastiCache Serverless for Valkey(TLS 기본 true), 로컬은 application-local.yaml에서 false
+      host: ${VALKEY_HOST:localhost}
+      port: ${VALKEY_PORT:6379}
+      password: ${VALKEY_PASSWORD:}
+      ssl:
+        enabled: ${VALKEY_SSL:true}
+      connect-timeout: 1s
+      timeout: 1s
 
 portone:
   base-url: ${PORTONE_BASE_URL:https://api.portone.io}

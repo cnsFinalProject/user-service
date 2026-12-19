@@ -20,7 +20,7 @@ repositories {
 
 ext {
 	set('springCloudVersion', '2026.0.0') // Spring Boot 4.2.x 와 짝
-	set('commonVersion', 'v0.3.0')        // cnsFinalProject/common 태그
+	set('commonVersion', 'v0.4.0')        // cnsFinalProject/common 태그
 }
 
 dependencyManagement {
@@ -32,9 +32,12 @@ dependencyManagement {
 dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
 	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+	implementation 'org.springframework.boot:spring-boot-starter-data-redis'
 	implementation 'org.springframework.boot:spring-boot-starter-flyway'
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	implementation 'org.springframework.security:spring-security-crypto'
+	implementation 'com.nimbusds:nimbus-jose-jwt:10.0.2'
 	implementation 'org.flywaydb:flyway-mysql'
 
 	// common 라이브러리 (core·web·messaging 다 들어옴)

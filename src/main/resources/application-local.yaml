@@ -8,6 +8,11 @@ spring:
     # 표를 만들고 고치는 건 Flyway 전용 계정만 한다. 서비스 계정(user_app)은 데이터만 읽고 쓴다
     user: user_mig
     password: ${LOCAL_DB_PASSWORD:local}
+  data:
+    redis:
+      # infrastructure 저장소 local/compose.yaml의 valkey(TLS 없음)
+      ssl:
+        enabled: ${VALKEY_SSL:false}
 server:
   # gateway local 프로필의 USER_URL 주소와 같은 포트. 배포는 기본값 8080을 쓴다
   port: 8089
