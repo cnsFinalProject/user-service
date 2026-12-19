@@ -3,11 +3,11 @@ package com.br.user.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
@@ -22,7 +22,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -36,9 +35,6 @@ class SignupReservationRepositoryTest {
     @Mock
     private StringRedisTemplate stringRedisTemplate;
 
-    @Mock
-    private ValueOperations<String, String> valueOperations;
-
     private JsonMapper jsonMapper;
     private SignupReservationRepository repository;
 
@@ -49,9 +45,14 @@ class SignupReservationRepositoryTest {
     }
 
     @Test
-    void 예약_성공_시_상세_JSON과_TTL을_단일_SET으로_저장하고_별도_expire를_호출하지_않는다() {
-        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.setIfAbsent("signup:login-id:baro2026", "signup-1", TTL)).thenReturn(true);
+    void 예약_성공_시_동일_해시_태그_두_키를_단일_Lua_스크립트로_원자_저장한다() {
+        when(stringRedisTemplate.execute(
+            eq(SignupReservationRepository.RESERVE_SIGNUP_SCRIPT),
+            eq(List.of("{signup}:login-id:baro2026", "{signup}:req:signup-1")),
+            eq("signup-1"),
+            any(),
+            eq("1800000")
+        )).thenReturn(1L);
 
         boolean reserved = repository.reserveSignup(
             "signup-1",
@@ -64,21 +65,38 @@ class SignupReservationRepositoryTest {
 
         assertThat(reserved).isTrue();
 
-        ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
-        verify(valueOperations).set(eq("signup:req:signup-1"), payloadCaptor.capture(), eq(TTL));
-        verify(stringRedisTemplate, never()).expire(anyString(), any(Duration.class));
+        ArgumentCaptor<Object> payloadCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(stringRedisTemplate).execute(
+            eq(SignupReservationRepository.RESERVE_SIGNUP_SCRIPT),
+            eq(List.of("{signup}:login-id:baro2026", "{signup}:req:signup-1")),
+            eq("signup-1"),
+            payloadCaptor.capture(),
+            eq("1800000")
+        );
+        verify(stringRedisTemplate, never()).opsForValue();
+        verify(stringRedisTemplate, never()).opsForHash();
+        verify(stringRedisTemplate, never()).expire(any(), any(Duration.class));
 
-        JsonNode saved = jsonMapper.readTree(payloadCaptor.getValue());
+        JsonNode saved = jsonMapper.readTree((String) payloadCaptor.getValue());
         assertThat(saved.get("loginId").asString()).isEqualTo("baro2026");
         assertThat(saved.get("passwordHash").asString()).isEqualTo("$2a$10$hash");
         assertThat(saved.get("refreshTokenHash").asString()).isEqualTo("sha256-refresh");
         assertThat(saved.get("expiresAt").asString()).isEqualTo(EXPIRES_AT.toString());
+
+        assertThat(SignupReservationRepository.RESERVE_SIGNUP_SCRIPT.getScriptAsString())
+            .contains("redis.call('set', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[3])")
+            .contains("redis.call('set', KEYS[2], ARGV[2], 'PX', ARGV[3])");
     }
 
     @Test
-    void 이미_다른_요청이_아이디를_선점_중이면_상세_저장_없이_false를_반환한다() {
-        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.setIfAbsent("signup:login-id:baro2026", "signup-2", TTL)).thenReturn(false);
+    void 이미_다른_요청이_아이디를_선점_중이면_false를_반환한다() {
+        when(stringRedisTemplate.execute(
+            eq(SignupReservationRepository.RESERVE_SIGNUP_SCRIPT),
+            eq(List.of("{signup}:login-id:baro2026", "{signup}:req:signup-2")),
+            eq("signup-2"),
+            any(),
+            eq("1800000")
+        )).thenReturn(0L);
 
         boolean reserved = repository.reserveSignup(
             "signup-2",
@@ -90,16 +108,26 @@ class SignupReservationRepositoryTest {
         );
 
         assertThat(reserved).isFalse();
-        verify(valueOperations, never()).set(anyString(), anyString(), any(Duration.class));
     }
 
     @Test
-    void 상세_저장_실패_시_소유자_일치_조건부_Lua_스크립트로만_아이디_점유를_회수한다() {
-        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.setIfAbsent("signup:login-id:baro2026", "signup-1", TTL)).thenReturn(true);
-        doThrow(new RedisConnectionFailureException("valkey timeout"))
-            .when(valueOperations)
-            .set(eq("signup:req:signup-1"), anyString(), eq(TTL));
+    void 아이디_중복_조회도_동일한_해시_태그_접두사_키를_사용한다() {
+        when(stringRedisTemplate.hasKey("{signup}:login-id:baro2026")).thenReturn(true);
+
+        boolean exists = repository.existsReservedLoginId("baro2026");
+
+        assertThat(exists).isTrue();
+    }
+
+    @Test
+    void Valkey_실행_중_장애가_발생하면_별도_정리_호출_없이_예외를_전파한다() {
+        when(stringRedisTemplate.execute(
+            eq(SignupReservationRepository.RESERVE_SIGNUP_SCRIPT),
+            anyList(),
+            any(),
+            any(),
+            any()
+        )).thenThrow(new RedisConnectionFailureException("valkey unavailable"));
 
         assertThatThrownBy(() -> repository.reserveSignup(
             "signup-1",
@@ -110,39 +138,20 @@ class SignupReservationRepositoryTest {
             TTL
         )).isInstanceOf(RedisConnectionFailureException.class);
 
-        verify(stringRedisTemplate, never()).delete(anyString());
-        verify(stringRedisTemplate).execute(
-            SignupReservationRepository.RELEASE_LOGIN_ID_SCRIPT,
-            List.of("signup:login-id:baro2026"),
-            "signup-1"
-        );
-        assertThat(SignupReservationRepository.RELEASE_LOGIN_ID_SCRIPT.getScriptAsString())
-            .contains("redis.call('get', KEYS[1]) == ARGV[1]")
-            .contains("redis.call('del', KEYS[1])");
+        verify(stringRedisTemplate, never()).delete(any(String.class));
     }
 
     @Test
-    void 상세_저장_실패_후_롤백까지_실패해도_원래_예외를_그대로_전파한다() {
-        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.setIfAbsent("signup:login-id:baro2026", "signup-1", TTL)).thenReturn(true);
-        RedisConnectionFailureException primary = new RedisConnectionFailureException("primary failure");
-        RedisConnectionFailureException cleanup = new RedisConnectionFailureException("cleanup failure");
-        doThrow(primary).when(valueOperations).set(eq("signup:req:signup-1"), anyString(), eq(TTL));
-        doThrow(cleanup).when(stringRedisTemplate).execute(
-            SignupReservationRepository.RELEASE_LOGIN_ID_SCRIPT,
-            List.of("signup:login-id:baro2026"),
-            "signup-1"
-        );
-
+    void TTL이_0_이하이면_Valkey를_호출하지_않고_예외를_던진다() {
         assertThatThrownBy(() -> repository.reserveSignup(
             "signup-1",
             "baro2026",
             "$2a$10$hash",
             "sha256-refresh",
             EXPIRES_AT,
-            TTL
-        ))
-            .isSameAs(primary)
-            .satisfies(ex -> assertThat(ex.getSuppressed()).containsExactly(cleanup));
+            Duration.ZERO
+        )).isInstanceOf(IllegalArgumentException.class);
+
+        verifyNoInteractions(stringRedisTemplate);
     }
 }
