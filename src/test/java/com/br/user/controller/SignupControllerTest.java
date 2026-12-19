@@ -1,0 +1,139 @@
+package com.br.user.controller;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.br.common.error.BusinessException;
+import com.br.common.error.GlobalExceptionHandler;
+import com.br.user.dto.LoginIdAvailabilityResponse;
+import com.br.user.dto.SignupStartResponse;
+import com.br.user.dto.TokenPair;
+import com.br.user.service.SignupService;
+import com.br.user.service.UserErrorCode;
+import java.time.Instant;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+@WebMvcTest(SignupController.class)
+@Import(GlobalExceptionHandler.class)
+@DisplayName("API-USR-01·02 회원가입 컨트롤러 검증 테스트")
+class SignupControllerTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockitoBean
+    private SignupService signupService;
+
+    @Test
+    void 유효한_아이디_형식이면_200과_available_필드를_반환한다() throws Exception {
+        when(signupService.checkLoginIdAvailability("baro2026"))
+            .thenReturn(new LoginIdAvailabilityResponse(true));
+
+        mockMvc.perform(get("/api/v1/auth/login-ids/baro2026/availability"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.available").value(true));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"abc", "Baro01", "user_01", "abcdefghijklmnopqrstu"})
+    void 아이디_규칙을_위반하면_400_VALIDATION_FAILED를_반환한다(String invalidLoginId) throws Exception {
+        mockMvc.perform(get("/api/v1/auth/login-ids/{loginId}/availability", invalidLoginId))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+            .andExpect(jsonPath("$.fieldErrors[0].field").value("loginId"));
+    }
+
+    @Test
+    void 회원가입_시작이_성공하면_201과_TERMS_토큰을_반환한다() throws Exception {
+        Instant expiresAt = Instant.parse("2026-12-18T06:30:00Z");
+        SignupStartResponse response = new SignupStartResponse(
+            "TERMS",
+            new TokenPair("access.jwt", expiresAt, "refresh.token", expiresAt)
+        );
+        when(signupService.startSignup(any())).thenReturn(response);
+
+        mockMvc.perform(post("/api/v1/auth/signup")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "loginId": "baro2026",
+                      "password": "pass1234!",
+                      "passwordConfirm": "pass1234!"
+                    }
+                    """))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.nextStep").value("TERMS"))
+            .andExpect(jsonPath("$.tokens.accessToken").value("access.jwt"))
+            .andExpect(jsonPath("$.tokens.accessTokenExpiresAt").value("2026-12-18T06:30:00Z"))
+            .andExpect(jsonPath("$.tokens.refreshToken").value("refresh.token"))
+            .andExpect(jsonPath("$.tokens.refreshTokenExpiresAt").value("2026-12-18T06:30:00Z"))
+            .andExpect(jsonPath("$.tokens.expiresIn").doesNotExist());
+    }
+
+    @Test
+    void 회원가입_시작_시_비밀번호_정책을_위반하면_422_PASSWORD_POLICY를_반환한다() throws Exception {
+        when(signupService.startSignup(any()))
+            .thenThrow(new BusinessException(UserErrorCode.PASSWORD_POLICY));
+
+        mockMvc.perform(post("/api/v1/auth/signup")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "loginId": "baro2026",
+                      "password": "weak",
+                      "passwordConfirm": "weak"
+                    }
+                    """))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.code").value("PASSWORD_POLICY"));
+    }
+
+    @Test
+    void 회원가입_시작_시_비밀번호_확인이_다르면_422_PASSWORD_CONFIRM_MISMATCH를_반환한다() throws Exception {
+        when(signupService.startSignup(any()))
+            .thenThrow(new BusinessException(UserErrorCode.PASSWORD_CONFIRM_MISMATCH));
+
+        mockMvc.perform(post("/api/v1/auth/signup")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "loginId": "baro2026",
+                      "password": "pass1234!",
+                      "passwordConfirm": "pass1234?"
+                    }
+                    """))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.code").value("PASSWORD_CONFIRM_MISMATCH"));
+    }
+
+    @Test
+    void 회원가입_시작_시_이미_점유된_아이디면_409_LOGIN_ID_TAKEN을_반환한다() throws Exception {
+        when(signupService.startSignup(any()))
+            .thenThrow(new BusinessException(UserErrorCode.LOGIN_ID_TAKEN));
+
+        mockMvc.perform(post("/api/v1/auth/signup")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "loginId": "active01",
+                      "password": "pass1234!",
+                      "passwordConfirm": "pass1234!"
+                    }
+                    """))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("LOGIN_ID_TAKEN"));
+    }
+}
