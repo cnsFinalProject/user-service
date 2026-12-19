@@ -15,4 +15,11 @@ public record VerifiedIdentity(
     String phoneNumber,
     Instant verifiedAt
 ) {
+
+    @Override
+    public String toString() {
+        return "VerifiedIdentity[identityVerificationId=" + identityVerificationId
+            + ", ci=[REDACTED], name=[REDACTED], birthDate=[REDACTED], phoneNumber=[REDACTED]"
+            + ", verifiedAt=" + verifiedAt + "]";
+    }
 }
