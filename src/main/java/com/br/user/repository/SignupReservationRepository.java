@@ -1,8 +1,11 @@
 package com.br.user.repository;
 
+import com.br.user.entity.TermsCode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -43,6 +46,22 @@ public class SignupReservationRepository {
         Long.class
     );
 
+    /**
+     * 가입 요청 상세 JSON을 기존 잔여 TTL을 연장하지 않고(PX pttl) 갱신하는 Lua 스크립트.
+     * 키가 이미 만료·삭제되었으면 0, 갱신 성공 시 1을 반환한다.
+     */
+    static final DefaultRedisScript<Long> UPDATE_RESERVATION_KEEP_TTL_SCRIPT = new DefaultRedisScript<>(
+        """
+        local pttl = redis.call('pttl', KEYS[1])
+        if pttl <= 0 then
+            return 0
+        end
+        redis.call('set', KEYS[1], ARGV[1], 'PX', pttl)
+        return 1
+        """,
+        Long.class
+    );
+
     private final StringRedisTemplate stringRedisTemplate;
     private final JsonMapper jsonMapper;
 
@@ -70,7 +89,7 @@ public class SignupReservationRepository {
         String loginIdKey = LOGIN_ID_KEY_PREFIX + loginId;
         String requestKey = REQUEST_KEY_PREFIX + signupId;
         String payloadJson = jsonMapper.writeValueAsString(
-            new SignupReservationPayload(loginId, passwordHash, refreshTokenHash, expiresAt.toString())
+            new SignupReservationPayload(loginId, passwordHash, refreshTokenHash, expiresAt.toString(), null, null)
         );
 
         Long result = stringRedisTemplate.execute(
@@ -83,12 +102,55 @@ public class SignupReservationRepository {
         return Long.valueOf(1L).equals(result);
     }
 
+    /**
+     * API-USR-04 약관 동의 시각과 동의 약관 버전을 가입 요청 예약에 기록한다.
+     * - 예약이 없거나 만료되었으면 {@link Optional#empty()}를 반환한다.
+     * - 이미 동의가 기록되어 있으면 기존 {@code agreedAt}을 그대로 반환한다(PUT 멱등성).
+     * - 잔여 TTL은 연장하지 않고 그대로 유지한다.
+     */
+    public Optional<Instant> recordTermsAgreement(
+        String signupId,
+        Map<TermsCode, String> agreedTerms,
+        Instant now
+    ) {
+        String requestKey = REQUEST_KEY_PREFIX + signupId;
+        String raw = stringRedisTemplate.opsForValue().get(requestKey);
+        if (raw == null || raw.isBlank()) {
+            return Optional.empty();
+        }
+
+        SignupReservationPayload existing = jsonMapper.readValue(raw, SignupReservationPayload.class);
+        if (existing.agreedAt() != null && !existing.agreedAt().isBlank()) {
+            return Optional.of(Instant.parse(existing.agreedAt()));
+        }
+
+        SignupReservationPayload updated = new SignupReservationPayload(
+            existing.loginId(),
+            existing.passwordHash(),
+            existing.refreshTokenHash(),
+            existing.expiresAt(),
+            now.toString(),
+            agreedTerms
+        );
+        Long result = stringRedisTemplate.execute(
+            UPDATE_RESERVATION_KEEP_TTL_SCRIPT,
+            List.of(requestKey),
+            jsonMapper.writeValueAsString(updated)
+        );
+        if (!Long.valueOf(1L).equals(result)) {
+            return Optional.empty();
+        }
+        return Optional.of(now);
+    }
+
     /** Valkey에 JSON 문자열로 저장되는 가입 요청 상세 페이로드 */
     record SignupReservationPayload(
         String loginId,
         String passwordHash,
         String refreshTokenHash,
-        String expiresAt
+        String expiresAt,
+        String agreedAt,
+        Map<TermsCode, String> agreedTerms
     ) {
     }
 }

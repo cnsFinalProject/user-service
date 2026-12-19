@@ -1,9 +1,11 @@
 package com.br.user.controller;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -11,10 +13,15 @@ import com.br.common.error.BusinessException;
 import com.br.common.error.GlobalExceptionHandler;
 import com.br.user.dto.LoginIdAvailabilityResponse;
 import com.br.user.dto.SignupStartResponse;
+import com.br.user.dto.TermsAgreementResponse;
+import com.br.user.dto.TermsItemResponse;
+import com.br.user.dto.TermsListResponse;
 import com.br.user.dto.TokenPair;
+import com.br.user.entity.TermsCode;
 import com.br.user.service.SignupService;
 import com.br.user.service.UserErrorCode;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -135,5 +142,120 @@ class SignupControllerTest {
                     """))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.code").value("LOGIN_ID_TAKEN"));
+    }
+
+    @Test
+    void 약관_목록_조회_시_200과_items_배열을_반환한다() throws Exception {
+        when(signupService.getTerms("SIGNUP")).thenReturn(new TermsListResponse(List.of(
+            new TermsItemResponse("terms-service", TermsCode.SERVICE, "서비스 이용약관", "2026-12-01", true, "/terms/service")
+        )));
+
+        mockMvc.perform(get("/api/v1/terms").param("scope", "SIGNUP"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[0].code").value("SERVICE"))
+            .andExpect(jsonPath("$.items[0].version").value("2026-12-01"))
+            .andExpect(jsonPath("$.items[0].required").value(true));
+    }
+
+    @Test
+    void 약관_동의가_성공하면_200과_IDENTITY_단계_및_본인인증_ID를_반환한다() throws Exception {
+        String signupId = "11111111-2222-3333-4444-555555555555";
+        when(signupService.agreeTerms(eq(signupId), any())).thenReturn(new TermsAgreementResponse(
+            Instant.parse("2026-12-19T05:00:00Z"),
+            "IDENTITY",
+            "iv_11112222333344445555666677778888"
+        ));
+
+        mockMvc.perform(put("/api/v1/me/terms-agreements")
+                .header("X-Signup-Id", signupId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "agreements": [
+                        { "termsId": "terms-service", "version": "2026-12-01", "agreed": true },
+                        { "termsId": "terms-privacy", "version": "2026-12-01", "agreed": true },
+                        { "termsId": "terms-esign", "version": "2026-12-01", "agreed": true }
+                      ]
+                    }
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.agreedAt").value("2026-12-19T05:00:00Z"))
+            .andExpect(jsonPath("$.nextStep").value("IDENTITY"))
+            .andExpect(jsonPath("$.identityVerificationId").value("iv_11112222333344445555666677778888"));
+    }
+
+    @Test
+    void 약관_동의_요청에_agreed가_누락되면_400_VALIDATION_FAILED를_반환한다() throws Exception {
+        mockMvc.perform(put("/api/v1/me/terms-agreements")
+                .header("X-Signup-Id", "11111111-2222-3333-4444-555555555555")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "agreements": [
+                        { "termsId": "terms-service", "version": "2026-12-01" }
+                      ]
+                    }
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+    }
+
+    @Test
+    void 필수_약관_미동의_시_422_TERMS_REQUIRED를_반환한다() throws Exception {
+        when(signupService.agreeTerms(any(), any()))
+            .thenThrow(new BusinessException(UserErrorCode.TERMS_REQUIRED));
+
+        mockMvc.perform(put("/api/v1/me/terms-agreements")
+                .header("X-Signup-Id", "11111111-2222-3333-4444-555555555555")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "agreements": [
+                        { "termsId": "terms-service", "version": "2026-12-01", "agreed": false }
+                      ]
+                    }
+                    """))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.code").value("TERMS_REQUIRED"));
+    }
+
+    @Test
+    void 약관_버전_불일치_시_422_TERMS_VERSION_MISMATCH를_반환한다() throws Exception {
+        when(signupService.agreeTerms(any(), any()))
+            .thenThrow(new BusinessException(UserErrorCode.TERMS_VERSION_MISMATCH));
+
+        mockMvc.perform(put("/api/v1/me/terms-agreements")
+                .header("X-Signup-Id", "11111111-2222-3333-4444-555555555555")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "agreements": [
+                        { "termsId": "terms-service", "version": "2025-01-01", "agreed": true }
+                      ]
+                    }
+                    """))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.code").value("TERMS_VERSION_MISMATCH"));
+    }
+
+    @Test
+    void 가입_예약이_만료되면_410_SIGNUP_EXPIRED를_반환한다() throws Exception {
+        when(signupService.agreeTerms(any(), any()))
+            .thenThrow(new BusinessException(UserErrorCode.SIGNUP_EXPIRED));
+
+        mockMvc.perform(put("/api/v1/me/terms-agreements")
+                .header("X-Signup-Id", "11111111-2222-3333-4444-555555555555")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "agreements": [
+                        { "termsId": "terms-service", "version": "2026-12-01", "agreed": true },
+                        { "termsId": "terms-privacy", "version": "2026-12-01", "agreed": true },
+                        { "termsId": "terms-esign", "version": "2026-12-01", "agreed": true }
+                      ]
+                    }
+                    """))
+            .andExpect(status().isGone())
+            .andExpect(jsonPath("$.code").value("SIGNUP_EXPIRED"));
     }
 }

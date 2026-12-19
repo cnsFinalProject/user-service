@@ -1,13 +1,17 @@
 package com.br.user.service;
 
 import com.br.common.error.BusinessException;
+import com.br.common.error.CommonErrorCode;
 import com.br.user.dto.LoginIdAvailabilityResponse;
 import com.br.user.dto.SignupIdentityRequest;
 import com.br.user.dto.SignupStartRequest;
 import com.br.user.dto.SignupStartResponse;
 import com.br.user.dto.TermsAgreementRequest;
+import com.br.user.dto.TermsAgreementResponse;
+import com.br.user.dto.TermsListResponse;
 import com.br.user.dto.TokenPair;
 import com.br.user.entity.MemberCredential;
+import com.br.user.entity.TermsCode;
 import com.br.user.repository.MemberCredentialRepository;
 import com.br.user.repository.MemberRepository;
 import com.br.user.repository.SignupReservationRepository;
@@ -15,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -44,6 +49,7 @@ public class SignupService {
         Pattern.compile("^(?=.*[a-z])(?=.*\\d)(?=.*[^a-zA-Z0-9\\s])\\S{8,}$");
 
     private final IdentityVerificationService identityVerificationService;
+    private final TermsCatalog termsCatalog;
     private final MemberRepository memberRepository;
     private final MemberCredentialRepository memberCredentialRepository;
     private final SignupReservationRepository signupReservationRepository;
@@ -112,14 +118,42 @@ public class SignupService {
         return new SignupStartResponse("TERMS", tokens);
     }
 
-    public void getTerms(String scope) {
-        // TODO: WBS 3.2.1 — API-USR-03 약관 목록 조회 (SIGNUP / OPENBANKING)
-        throw new UnsupportedOperationException("TODO: API-USR-03 구현 예정");
+    /**
+     * API-USR-03 / F-USR-07 약관 목록 조회 (SIGNUP | OPENBANKING).
+     */
+    public TermsListResponse getTerms(String scope) {
+        return new TermsListResponse(termsCatalog.findByScope(scope));
     }
 
-    public void agreeTerms(TermsAgreementRequest request) {
-        // TODO: WBS 3.2.1 — API-USR-04 필수 약관 3종 검증 및 identityVerificationId 발급
-        throw new UnsupportedOperationException("TODO: API-USR-04 구현 예정");
+    /**
+     * API-USR-04 / F-USR-07 회원가입 필수 약관 3종 동의 및 서버 본인인증 ID 발급.
+     * - Gateway가 typ=SIGNUP 토큰에서 주입한 X-Signup-Id를 검증한다.
+     * - 필수 약관 3종(SERVICE, PRIVACY, ESIGN) 동의 및 최신 버전 일치를 검증한다.
+     * - Valkey 가입 요청 예약에 동의 시각을 기록(잔여 TTL 유지)하고, 목적(SIGNUP)에 바인딩된 본인인증 ID를 반환한다.
+     */
+    public TermsAgreementResponse agreeTerms(String signupId, TermsAgreementRequest request) {
+        String validSignupId = validateSignupId(signupId);
+        Map<TermsCode, String> agreedTerms = termsCatalog.validateSignupAgreements(request.agreements());
+
+        Instant now = Instant.now(clock);
+        Instant agreedAt = signupReservationRepository.recordTermsAgreement(validSignupId, agreedTerms, now)
+            .orElseThrow(() -> new BusinessException(UserErrorCode.SIGNUP_EXPIRED));
+
+        String identityVerificationId = identityVerificationService.issueForSignup(validSignupId);
+        return new TermsAgreementResponse(agreedAt, "IDENTITY", identityVerificationId);
+    }
+
+    private static String validateSignupId(String signupId) {
+        if (signupId == null || signupId.isBlank()) {
+            throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+        }
+        String stripped = signupId.strip();
+        try {
+            UUID.fromString(stripped);
+            return stripped;
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+        }
     }
 
     public void completeIdentityVerification(SignupIdentityRequest request) {
