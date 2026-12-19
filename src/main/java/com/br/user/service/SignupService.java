@@ -11,6 +11,7 @@ import com.br.user.entity.MemberCredential;
 import com.br.user.repository.MemberCredentialRepository;
 import com.br.user.repository.MemberRepository;
 import com.br.user.repository.SignupReservationRepository;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -34,6 +35,9 @@ public class SignupService {
 
     /** 가입 요청(API-USR-02) Valkey 임시 예약 기한: 30분 */
     private static final Duration SIGNUP_REQUEST_TTL = Duration.ofMinutes(30);
+
+    /** BCrypt 최대 입력 길이(UTF-8 기준 72바이트 초과 시 BCryptPasswordEncoder가 예외를 던진다) */
+    private static final int MAX_PASSWORD_BYTES = 72;
 
     /** 비밀번호 정책: 8자 이상, 영문 소문자·숫자·특수문자 각 1개 이상 포함, 공백 금지 */
     private static final Pattern PASSWORD_POLICY_PATTERN =
@@ -72,8 +76,8 @@ public class SignupService {
      */
     @Transactional(readOnly = true)
     public SignupStartResponse startSignup(SignupStartRequest request) {
-        // 1단계: 비밀번호 정책(8자 이상 + 소문자/숫자/특수문자) 및 확인 일치 검증
-        if (!PASSWORD_POLICY_PATTERN.matcher(request.password()).matches()) {
+        // 1단계: 비밀번호 정책(8자 이상, 소문자/숫자/특수문자, UTF-8 72바이트 이하) 및 확인 일치 검증
+        if (!isValidPassword(request.password())) {
             throw new BusinessException(UserErrorCode.PASSWORD_POLICY);
         }
         if (!request.password().equals(request.passwordConfirm())) {
@@ -125,6 +129,12 @@ public class SignupService {
         //  3) 중복 가입(ACTIVE 409 / 유효 PENDING 재개) 판정 후 DB 4개 표 단일 트랜잭션 저장(PENDING)
         identityVerificationService.verifyForSignup(request.identityVerificationId());
         throw new UnsupportedOperationException("TODO: API-USR-05 회원가입 DB 저장 미구현");
+    }
+
+    /** 비밀번호 형식 정책과 BCrypt 72바이트 상한(UTF-8 기준)을 함께 검사한다. */
+    private boolean isValidPassword(String password) {
+        return PASSWORD_POLICY_PATTERN.matcher(password).matches()
+            && password.getBytes(StandardCharsets.UTF_8).length <= MAX_PASSWORD_BYTES;
     }
 
     /** DB에서 해당 아이디가 유효하게 점유 중인지 확인한다 (7일 경과 PENDING은 점유 해제 대상). */

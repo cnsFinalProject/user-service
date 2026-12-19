@@ -21,6 +21,7 @@ import com.br.user.entity.MemberStatus;
 import com.br.user.repository.MemberCredentialRepository;
 import com.br.user.repository.MemberRepository;
 import com.br.user.repository.SignupReservationRepository;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -34,6 +35,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 @ExtendWith(MockitoExtension.class)
@@ -261,5 +263,77 @@ class SignupServiceTest {
             .isInstanceOf(BusinessException.class)
             .extracting("errorCode")
             .isEqualTo(UserErrorCode.LOGIN_ID_TAKEN);
+    }
+
+    @Test
+    void 실제_BCrypt로_UTF8_72바이트_이하_비밀번호는_ASCII와_다중바이트_모두_성공한다() {
+        SignupService realBcryptService = new SignupService(
+            identityVerificationService,
+            memberRepository,
+            memberCredentialRepository,
+            signupReservationRepository,
+            new BCryptPasswordEncoder(4),
+            jwtTokenIssuer,
+            Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
+        );
+        // ASCII 정확히 72바이트: "a1!" (3B) + 'a' * 69 (69B) = 72B
+        String ascii72Bytes = "a1!" + "a".repeat(69);
+        // 다중 바이트(한글 1글자 = UTF-8 3바이트): "a1!" (3B) + "가" * 23 (69B) = 26자, 정확히 72B
+        String multibyte72Bytes = "a1!" + "가".repeat(23);
+        assertThat(ascii72Bytes.getBytes(StandardCharsets.UTF_8)).hasSize(72);
+        assertThat(multibyte72Bytes.getBytes(StandardCharsets.UTF_8)).hasSize(72);
+
+        TokenPair issued = new TokenPair("access.jwt.token", "opaque-refresh", 1800L);
+        when(memberCredentialRepository.findByLgnId(anyString())).thenReturn(Optional.empty());
+        when(jwtTokenIssuer.issueSignupTokens(anyString(), eq(Duration.ofMinutes(30)))).thenReturn(issued);
+        when(jwtTokenIssuer.hashRefreshToken("opaque-refresh")).thenReturn("sha256-refresh");
+        when(signupReservationRepository.reserveSignup(anyString(), anyString(), anyString(), anyString(), any(), any()))
+            .thenReturn(true);
+
+        SignupStartResponse asciiResponse = realBcryptService.startSignup(
+            new SignupStartRequest("baro2026", ascii72Bytes, ascii72Bytes)
+        );
+        SignupStartResponse multibyteResponse = realBcryptService.startSignup(
+            new SignupStartRequest("baro2027", multibyte72Bytes, multibyte72Bytes)
+        );
+
+        assertThat(asciiResponse.nextStep()).isEqualTo("TERMS");
+        assertThat(multibyteResponse.nextStep()).isEqualTo("TERMS");
+    }
+
+    @Test
+    void UTF8_72바이트를_초과하는_비밀번호는_글자_수와_무관하게_PASSWORD_POLICY를_던진다() {
+        SignupService realBcryptService = new SignupService(
+            identityVerificationService,
+            memberRepository,
+            memberCredentialRepository,
+            signupReservationRepository,
+            new BCryptPasswordEncoder(4),
+            jwtTokenIssuer,
+            Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
+        );
+        // ASCII 73바이트
+        String ascii73Bytes = "a1!" + "a".repeat(70);
+        // 다중 바이트: 27자(< 72자)지만 UTF-8 75바이트(> 72B)
+        String multibyte75Bytes = "a1!" + "가".repeat(24);
+        assertThat(ascii73Bytes.getBytes(StandardCharsets.UTF_8)).hasSize(73);
+        assertThat(multibyte75Bytes.length()).isLessThan(72);
+        assertThat(multibyte75Bytes.getBytes(StandardCharsets.UTF_8)).hasSize(75);
+
+        assertThatThrownBy(() -> realBcryptService.startSignup(
+            new SignupStartRequest("baro2026", ascii73Bytes, ascii73Bytes)
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(UserErrorCode.PASSWORD_POLICY);
+
+        assertThatThrownBy(() -> realBcryptService.startSignup(
+            new SignupStartRequest("baro2026", multibyte75Bytes, multibyte75Bytes)
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(UserErrorCode.PASSWORD_POLICY);
+
+        verifyNoInteractions(memberCredentialRepository, signupReservationRepository);
     }
 }
