@@ -397,8 +397,8 @@ class SignupServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "   ", "not-a-uuid"})
-    void X_Signup_Id_헤더가_없거나_UUID가_아니면_401_UNAUTHENTICATED를_던진다(String invalidSignupId) {
+    @ValueSource(strings = {"", "   ", "not-a-uuid", "1-2-3-4-5"})
+    void X_Signup_Id_헤더가_없거나_표준_UUID가_아니면_401_UNAUTHENTICATED를_던진다(String invalidSignupId) {
         assertThatThrownBy(() -> signupService.agreeTerms(invalidSignupId, validSignupTermsRequest()))
             .isInstanceOf(BusinessException.class)
             .extracting("errorCode")

@@ -201,6 +201,23 @@ class SignupControllerTest {
     }
 
     @Test
+    void 약관_동의_목록이_비어_있으면_서비스_검증을_거쳐_422_TERMS_REQUIRED를_반환한다() throws Exception {
+        when(signupService.agreeTerms(any(), any()))
+            .thenThrow(new BusinessException(UserErrorCode.TERMS_REQUIRED));
+
+        mockMvc.perform(put("/api/v1/me/terms-agreements")
+                .header("X-Signup-Id", "11111111-2222-3333-4444-555555555555")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "agreements": []
+                    }
+                    """))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.code").value("TERMS_REQUIRED"));
+    }
+
+    @Test
     void 필수_약관_미동의_시_422_TERMS_REQUIRED를_반환한다() throws Exception {
         when(signupService.agreeTerms(any(), any()))
             .thenThrow(new BusinessException(UserErrorCode.TERMS_REQUIRED));

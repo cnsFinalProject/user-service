@@ -48,6 +48,10 @@ public class SignupService {
     private static final Pattern PASSWORD_POLICY_PATTERN =
         Pattern.compile("^(?=.*[a-z])(?=.*\\d)(?=.*[^a-zA-Z0-9\\s])\\S{8,}$");
 
+    /** 표준 UUID(8-4-4-4-12) 형식. Java UUID.fromString()의 축약형(예: 1-2-3-4-5) 허용을 차단한다. */
+    private static final Pattern STANDARD_UUID_PATTERN =
+        Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+
     private final IdentityVerificationService identityVerificationService;
     private final TermsCatalog termsCatalog;
     private final MemberRepository memberRepository;
@@ -148,12 +152,10 @@ public class SignupService {
             throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
         }
         String stripped = signupId.strip();
-        try {
-            UUID.fromString(stripped);
-            return stripped;
-        } catch (IllegalArgumentException e) {
+        if (!STANDARD_UUID_PATTERN.matcher(stripped).matches()) {
             throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
         }
+        return stripped;
     }
 
     public void completeIdentityVerification(SignupIdentityRequest request) {
