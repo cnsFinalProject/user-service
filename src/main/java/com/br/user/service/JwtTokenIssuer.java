@@ -51,7 +51,7 @@ public class JwtTokenIssuer {
 
         String accessToken = sign(claims);
         String refreshToken = generateOpaqueRefreshToken();
-        return new TokenPair(accessToken, refreshToken, ttl.toSeconds());
+        return new TokenPair(accessToken, expiresAt, refreshToken, expiresAt);
     }
 
     /** Refresh Token을 Valkey에 안전하게 보관하기 위한 SHA-256 16진수 해시. */

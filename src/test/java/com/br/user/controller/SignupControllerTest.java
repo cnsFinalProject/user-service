@@ -14,6 +14,7 @@ import com.br.user.dto.SignupStartResponse;
 import com.br.user.dto.TokenPair;
 import com.br.user.service.SignupService;
 import com.br.user.service.UserErrorCode;
+import java.time.Instant;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -57,9 +58,10 @@ class SignupControllerTest {
 
     @Test
     void 회원가입_시작이_성공하면_201과_TERMS_토큰을_반환한다() throws Exception {
+        Instant expiresAt = Instant.parse("2026-12-18T06:30:00Z");
         SignupStartResponse response = new SignupStartResponse(
             "TERMS",
-            new TokenPair("access.jwt", "refresh.token", 1800L)
+            new TokenPair("access.jwt", expiresAt, "refresh.token", expiresAt)
         );
         when(signupService.startSignup(any())).thenReturn(response);
 
@@ -75,8 +77,10 @@ class SignupControllerTest {
             .andExpect(status().isCreated())
             .andExpect(jsonPath("$.nextStep").value("TERMS"))
             .andExpect(jsonPath("$.tokens.accessToken").value("access.jwt"))
+            .andExpect(jsonPath("$.tokens.accessTokenExpiresAt").value("2026-12-18T06:30:00Z"))
             .andExpect(jsonPath("$.tokens.refreshToken").value("refresh.token"))
-            .andExpect(jsonPath("$.tokens.expiresIn").value(1800));
+            .andExpect(jsonPath("$.tokens.refreshTokenExpiresAt").value("2026-12-18T06:30:00Z"))
+            .andExpect(jsonPath("$.tokens.expiresIn").doesNotExist());
     }
 
     @Test

@@ -171,7 +171,8 @@ class SignupServiceTest {
     @Test
     void 유효한_가입_시작_요청이면_발키에_30분_예약하고_TERMS와_토큰을_반환한다() {
         SignupStartRequest request = new SignupStartRequest("baro2026", "pass1234!", "pass1234!");
-        TokenPair issued = new TokenPair("access.jwt.token", "opaque-refresh", 1800L);
+        Instant expiresAt = FIXED_NOW.plus(Duration.ofMinutes(30));
+        TokenPair issued = new TokenPair("access.jwt.token", expiresAt, "opaque-refresh", expiresAt);
 
         when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
         when(passwordEncoder.encode("pass1234!")).thenReturn("$2a$10$encodedHash");
@@ -250,7 +251,8 @@ class SignupServiceTest {
     @Test
     void 동시_요청으로_발키_아이디_선점에_실패하면_LOGIN_ID_TAKEN_오류를_던진다() {
         SignupStartRequest request = new SignupStartRequest("baro2026", "pass1234!", "pass1234!");
-        TokenPair issued = new TokenPair("access.jwt.token", "opaque-refresh", 1800L);
+        Instant expiresAt = FIXED_NOW.plus(Duration.ofMinutes(30));
+        TokenPair issued = new TokenPair("access.jwt.token", expiresAt, "opaque-refresh", expiresAt);
 
         when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
         when(passwordEncoder.encode("pass1234!")).thenReturn("$2a$10$encodedHash");
@@ -283,7 +285,8 @@ class SignupServiceTest {
         assertThat(ascii72Bytes.getBytes(StandardCharsets.UTF_8)).hasSize(72);
         assertThat(multibyte72Bytes.getBytes(StandardCharsets.UTF_8)).hasSize(72);
 
-        TokenPair issued = new TokenPair("access.jwt.token", "opaque-refresh", 1800L);
+        Instant expiresAt = FIXED_NOW.plus(Duration.ofMinutes(30));
+        TokenPair issued = new TokenPair("access.jwt.token", expiresAt, "opaque-refresh", expiresAt);
         when(memberCredentialRepository.findByLgnId(anyString())).thenReturn(Optional.empty());
         when(jwtTokenIssuer.issueSignupTokens(anyString(), eq(Duration.ofMinutes(30)))).thenReturn(issued);
         when(jwtTokenIssuer.hashRefreshToken("opaque-refresh")).thenReturn("sha256-refresh");
