@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.time.Duration;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.web.client.RestClient;
 
 class PortOneClientConfigTest {
@@ -26,6 +28,23 @@ class PortOneClientConfigTest {
         assertThatThrownBy(() -> config.portOneRestClient(properties))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("PORTONE_API_SECRET");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"http://api.portone.io", "ftp://api.portone.io", "https://", "not a url"})
+    @DisplayName("PORTONE_BASE_URL이 유효한 HTTPS 주소가 아니면 빈 생성 단계에서 즉시 예외를 던진다")
+    void HTTPS가_아닌_주소면_기동_실패한다(String invalidBaseUrl) {
+        PortOneProperties properties = new PortOneProperties(
+            invalidBaseUrl,
+            "fake-portone-secret",
+            null,
+            Duration.ofSeconds(3),
+            Duration.ofSeconds(10)
+        );
+
+        assertThatThrownBy(() -> config.portOneRestClient(properties))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("PORTONE_BASE_URL");
     }
 
     @Test
