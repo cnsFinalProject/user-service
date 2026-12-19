@@ -59,9 +59,9 @@ public class IdentityVerificationTicketRepository {
     );
 
     /**
-     * 가입용 본인인증 티켓 1회 원자 소비 스크립트 (API-USR-05 DB 커밋 후 호출).
+     * 가입용 본인인증 티켓 1회 원자 소비 스크립트 (API-USR-05 DB 커밋·세션 저장 후 호출).
      * KEYS: [1] {signup}:identity:active:{signupId}
-     * ARGV: [1] expectedTicketIdSnippet (예: "identityVerificationId":"iv_...")
+     * ARGV: [1] expectedTicketId
      */
     static final DefaultRedisScript<Long> CONSUME_SIGNUP_TICKET_SCRIPT = new DefaultRedisScript<>(
         """
@@ -69,7 +69,8 @@ public class IdentityVerificationTicketRepository {
         if not raw then
             return 0
         end
-        if string.find(raw, ARGV[1], 1, true) then
+        local ok, decoded = pcall(cjson.decode, raw)
+        if ok and decoded and decoded['identityVerificationId'] == ARGV[1] then
             return redis.call('del', KEYS[1])
         end
         return 0
@@ -176,7 +177,7 @@ public class IdentityVerificationTicketRepository {
         Long deleted = stringRedisTemplate.execute(
             CONSUME_SIGNUP_TICKET_SCRIPT,
             List.of(SIGNUP_ACTIVE_KEY_PREFIX + signupId),
-            "\"identityVerificationId\":\"" + expectedTicketId + "\""
+            expectedTicketId
         );
         return Long.valueOf(1L).equals(deleted);
     }

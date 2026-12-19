@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.br.common.error.BusinessException;
 import com.br.common.error.GlobalExceptionHandler;
 import com.br.user.dto.LoginIdAvailabilityResponse;
+import com.br.user.dto.SignupIdentityResponse;
 import com.br.user.dto.SignupStartResponse;
 import com.br.user.dto.TermsAgreementResponse;
 import com.br.user.dto.TermsItemResponse;
@@ -22,6 +23,7 @@ import com.br.user.service.SignupService;
 import com.br.user.service.UserErrorCode;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -274,5 +276,75 @@ class SignupControllerTest {
                     """))
             .andExpect(status().isGone())
             .andExpect(jsonPath("$.code").value("SIGNUP_EXPIRED"));
+    }
+
+    @Test
+    void 가입_본인인증이_성공하면_200과_PENDING_마스킹_정보_및_ONBOARDING_토큰을_반환한다() throws Exception {
+        String signupId = "11111111-2222-3333-4444-555555555555";
+        Instant atExp = Instant.parse("2026-12-19T05:15:00Z");
+        Instant rtExp = Instant.parse("2026-12-26T05:00:00Z");
+        when(signupService.completeIdentityVerification(eq(signupId), any())).thenReturn(
+            new SignupIdentityResponse(
+                "PENDING",
+                "ACCOUNT",
+                "홍길동",
+                "1997.05.**",
+                "010-****-5678",
+                new TokenPair("onboarding.jwt", atExp, "onboarding.rt", rtExp),
+                null
+            )
+        );
+
+        mockMvc.perform(post("/api/v1/me/identity")
+                .header("X-Signup-Id", signupId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "identityVerificationId": "iv_11112222333344445555666677778888"
+                    }
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("PENDING"))
+            .andExpect(jsonPath("$.nextStep").value("ACCOUNT"))
+            .andExpect(jsonPath("$.name").value("홍길동"))
+            .andExpect(jsonPath("$.birthDateMasked").value("1997.05.**"))
+            .andExpect(jsonPath("$.phoneMasked").value("010-****-5678"))
+            .andExpect(jsonPath("$.tokens.accessToken").value("onboarding.jwt"))
+            .andExpect(jsonPath("$.resumeLoginId").doesNotExist());
+    }
+
+    @Test
+    void 동일_CI의_ACTIVE_회원이_있으면_409_DUPLICATE_IDENTITY와_details_maskedLoginId를_반환한다() throws Exception {
+        when(signupService.completeIdentityVerification(any(), any()))
+            .thenThrow(new BusinessException(UserErrorCode.DUPLICATE_IDENTITY, Map.of("maskedLoginId", "ba******")));
+
+        mockMvc.perform(post("/api/v1/me/identity")
+                .header("X-Signup-Id", "11111111-2222-3333-4444-555555555555")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "identityVerificationId": "iv_11112222333344445555666677778888"
+                    }
+                    """))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("DUPLICATE_IDENTITY"))
+            .andExpect(jsonPath("$.details.maskedLoginId").value("ba******"));
+    }
+
+    @Test
+    void 만_19세_미만이면_422_UNDERAGE를_반환한다() throws Exception {
+        when(signupService.completeIdentityVerification(any(), any()))
+            .thenThrow(new BusinessException(UserErrorCode.UNDERAGE));
+
+        mockMvc.perform(post("/api/v1/me/identity")
+                .header("X-Signup-Id", "11111111-2222-3333-4444-555555555555")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "identityVerificationId": "iv_11112222333344445555666677778888"
+                    }
+                    """))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.code").value("UNDERAGE"));
     }
 }

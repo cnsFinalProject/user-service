@@ -134,7 +134,7 @@ class IdentityVerificationTicketRepositoryTest {
         when(stringRedisTemplate.execute(
             eq(IdentityVerificationTicketRepository.CONSUME_SIGNUP_TICKET_SCRIPT),
             eq(List.of("{signup}:identity:active:signup-1")),
-            eq("\"identityVerificationId\":\"iv_s001\"")
+            eq("iv_s001")
         )).thenReturn(1L);
 
         assertThat(repository.consumeSignupTicket("signup-1", "iv_s001")).isTrue();
