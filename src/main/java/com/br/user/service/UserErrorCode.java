@@ -15,7 +15,9 @@ public enum UserErrorCode implements ErrorCode {
     TERMS_REQUIRED(HttpStatus.UNPROCESSABLE_CONTENT, "필수 약관에 모두 동의해 주세요."),
     TERMS_VERSION_MISMATCH(HttpStatus.UNPROCESSABLE_CONTENT, "약관이 변경되었어요. 최신 약관을 다시 확인해 주세요."),
     SIGNUP_EXPIRED(HttpStatus.GONE, "가입 기한이 지났어요. 회원가입을 처음부터 다시 진행해 주세요."),
-    IDENTITY_NOT_VERIFIED(HttpStatus.UNPROCESSABLE_CONTENT, "본인인증이 완료되지 않았어요. 다시 시도해 주세요.");
+    IDENTITY_NOT_VERIFIED(HttpStatus.UNPROCESSABLE_CONTENT, "본인인증이 완료되지 않았어요. 다시 시도해 주세요."),
+    UNDERAGE(HttpStatus.UNPROCESSABLE_CONTENT, "만 19세 이상만 가입할 수 있어요."),
+    DUPLICATE_IDENTITY(HttpStatus.CONFLICT, "이미 가입된 본인인증 정보예요.");
 
     private final HttpStatus status;
     private final String message;

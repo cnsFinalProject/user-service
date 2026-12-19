@@ -64,9 +64,26 @@ public class IdentityVerificationService {
         }
     }
 
+    /**
+     * 회원가입(API-USR-05)용 본인인증 조회 (트랜잭션 밖 호출).
+     * 공용 조회 결과에 가입 필수 정보(ci, 실명, 생년월일, 휴대폰 번호, 인증 시각)가 모두 존재해야 통과한다.
+     */
     public VerifiedIdentity verifyForSignup(String identityVerificationId) {
-        // TODO: WBS 3.2.1 — 외부 호출(트랜잭션 밖) 후 성년 · 회원가입 필수 정보 · 인증 결과 재사용 차단 검증 추가
-        return verify(identityVerificationId);
+        VerifiedIdentity verified = verify(identityVerificationId);
+        if (verified == null
+            || isBlank(verified.ci())
+            || isBlank(verified.name())
+            || verified.birthDate() == null
+            || isBlank(verified.phoneNumber())
+            || verified.verifiedAt() == null) {
+            log.warn("회원가입 본인인증 응답에 필수 본인 정보가 누락되었습니다.");
+            throw new BusinessException(UserErrorCode.IDENTITY_NOT_VERIFIED);
+        }
+        return verified;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     public String issueVerificationToken(String identityVerificationId, IdentityVerificationPurpose purpose) {

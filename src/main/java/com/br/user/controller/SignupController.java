@@ -2,6 +2,7 @@ package com.br.user.controller;
 
 import com.br.user.dto.LoginIdAvailabilityResponse;
 import com.br.user.dto.SignupIdentityRequest;
+import com.br.user.dto.SignupIdentityResponse;
 import com.br.user.dto.SignupStartRequest;
 import com.br.user.dto.SignupStartResponse;
 import com.br.user.dto.TermsAgreementRequest;
@@ -77,7 +78,10 @@ public class SignupController {
 
     @Operation(summary = "API-USR-05 / F-USR-05 가입 본인인증")
     @PostMapping("/me/identity")
-    public void completeIdentityVerification(@Valid @RequestBody SignupIdentityRequest request) {
-        signupService.completeIdentityVerification(request);
+    public SignupIdentityResponse completeIdentityVerification(
+        @RequestHeader(value = "X-Signup-Id", required = false) String signupId,
+        @Valid @RequestBody SignupIdentityRequest request
+    ) {
+        return signupService.completeIdentityVerification(signupId, request);
     }
 }

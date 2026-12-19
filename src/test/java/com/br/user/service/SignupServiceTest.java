@@ -11,7 +11,10 @@ import static org.mockito.Mockito.when;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
+import com.br.user.client.VerifiedIdentity;
 import com.br.user.dto.LoginIdAvailabilityResponse;
+import com.br.user.dto.SignupIdentityRequest;
+import com.br.user.dto.SignupIdentityResponse;
 import com.br.user.dto.SignupStartRequest;
 import com.br.user.dto.SignupStartResponse;
 import com.br.user.dto.TermsAgreementRequest;
@@ -20,19 +23,28 @@ import com.br.user.dto.TermsAgreementResponse;
 import com.br.user.dto.TermsListResponse;
 import com.br.user.dto.TokenPair;
 import com.br.user.entity.CredentialType;
+import com.br.user.entity.IdentityVerificationPurpose;
 import com.br.user.entity.Member;
 import com.br.user.entity.MemberCredential;
 import com.br.user.entity.MemberStatus;
 import com.br.user.entity.TermsCode;
+import com.br.user.repository.IdentityVerificationTicket;
+import com.br.user.repository.IdentityVerificationTicketRepository;
 import com.br.user.repository.MemberCredentialRepository;
 import com.br.user.repository.MemberRepository;
+import com.br.user.repository.MemberSessionRepository;
 import com.br.user.repository.SignupReservationRepository;
+import com.br.user.repository.SignupReservationRepository.AgreedTermsRecord;
+import com.br.user.repository.SignupReservationRepository.SignupReservation;
+import com.br.user.service.SignupPersistenceService.ConfirmedSignup;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -55,6 +67,9 @@ class SignupServiceTest {
     private IdentityVerificationService identityVerificationService;
 
     @Mock
+    private IdentityVerificationTicketRepository identityVerificationTicketRepository;
+
+    @Mock
     private MemberRepository memberRepository;
 
     @Mock
@@ -62,6 +77,15 @@ class SignupServiceTest {
 
     @Mock
     private SignupReservationRepository signupReservationRepository;
+
+    @Mock
+    private MemberSessionRepository memberSessionRepository;
+
+    @Mock
+    private SignupPersistenceService signupPersistenceService;
+
+    @Mock
+    private PiiCryptoService piiCryptoService;
 
     @Mock
     private PasswordEncoder passwordEncoder;
@@ -76,10 +100,14 @@ class SignupServiceTest {
         Clock fixedClock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
         signupService = new SignupService(
             identityVerificationService,
+            identityVerificationTicketRepository,
             new TermsCatalog(),
             memberRepository,
             memberCredentialRepository,
             signupReservationRepository,
+            memberSessionRepository,
+            signupPersistenceService,
+            piiCryptoService,
             passwordEncoder,
             jwtTokenIssuer,
             fixedClock
@@ -279,10 +307,14 @@ class SignupServiceTest {
     void 실제_BCrypt로_UTF8_72바이트_이하_비밀번호는_ASCII와_다중바이트_모두_성공한다() {
         SignupService realBcryptService = new SignupService(
             identityVerificationService,
+            identityVerificationTicketRepository,
             new TermsCatalog(),
             memberRepository,
             memberCredentialRepository,
             signupReservationRepository,
+            memberSessionRepository,
+            signupPersistenceService,
+            piiCryptoService,
             new BCryptPasswordEncoder(4),
             jwtTokenIssuer,
             Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
@@ -317,10 +349,14 @@ class SignupServiceTest {
     void UTF8_72바이트를_초과하는_비밀번호는_글자_수와_무관하게_PASSWORD_POLICY를_던진다() {
         SignupService realBcryptService = new SignupService(
             identityVerificationService,
+            identityVerificationTicketRepository,
             new TermsCatalog(),
             memberRepository,
             memberCredentialRepository,
             signupReservationRepository,
+            memberSessionRepository,
+            signupPersistenceService,
+            piiCryptoService,
             new BCryptPasswordEncoder(4),
             jwtTokenIssuer,
             Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
@@ -479,6 +515,115 @@ class SignupServiceTest {
             .extracting("errorCode")
             .isEqualTo(UserErrorCode.SIGNUP_EXPIRED);
         verifyNoInteractions(identityVerificationService);
+    }
+
+    // --- API-USR-05 가입 본인인증 완료 검증 및 PENDING 확정 ---
+
+    @Test
+    void 본인인증이_완료되면_DB_확정_후_ONBOARDING_세션을_저장하고_예약과_티켓을_정리한다() {
+        String signupId = "11111111-2222-3333-4444-555555555555";
+        String ivId = "iv_11112222333344445555666677778888";
+        SignupReservation reservation = new SignupReservation("baro2026", "$2a$10$hash", "rt-hash", FIXED_NOW.plus(Duration.ofMinutes(20)));
+        AgreedTermsRecord agreed = new AgreedTermsRecord(FIXED_NOW.minusSeconds(10), Map.of(
+            TermsCode.SERVICE, "2026-12-01",
+            TermsCode.PRIVACY, "2026-12-01",
+            TermsCode.ESIGN, "2026-12-01"
+        ));
+        IdentityVerificationTicket ticket = new IdentityVerificationTicket(ivId, IdentityVerificationPurpose.SIGNUP, signupId, FIXED_NOW.minusSeconds(10));
+        // FIXED_NOW = 2026-12-18T06:00:00Z (KST 2026-12-18 15:00) → 2007-12-18 출생은 만 19세 생일 당일(성년)
+        VerifiedIdentity verified = new VerifiedIdentity(ivId, "raw-ci", "홍길동", LocalDate.of(2007, 12, 18), "01012345678", FIXED_NOW.minusSeconds(2));
+        TokenPair onboardingPair = new TokenPair("onboarding.jwt", FIXED_NOW.plus(Duration.ofMinutes(15)), "onboarding.rt", FIXED_NOW.plus(Duration.ofDays(7)));
+
+        when(signupReservationRepository.findReservation(signupId)).thenReturn(Optional.of(reservation));
+        when(signupReservationRepository.findTermsAgreement(signupId)).thenReturn(Optional.of(agreed));
+        when(identityVerificationTicketRepository.findSignupTicket(signupId)).thenReturn(Optional.of(ticket));
+        when(identityVerificationService.verifyForSignup(ivId)).thenReturn(verified);
+        when(piiCryptoService.hashCi("raw-ci")).thenReturn("ci-hash");
+        when(piiCryptoService.hashPhone("01012345678")).thenReturn("phone-hash");
+        when(piiCryptoService.encryptPhone("01012345678")).thenReturn(new byte[] {1, 2, 3});
+        when(signupPersistenceService.confirmPendingMember(eq(reservation), eq(agreed), eq(verified), eq("ci-hash"), eq("phone-hash"), any(), eq(FIXED_NOW), eq(Duration.ofDays(7))))
+            .thenReturn(new ConfirmedSignup(77L, FIXED_NOW, null));
+        when(jwtTokenIssuer.issueOnboardingTokens(eq(77L), anyString(), eq(Duration.ofMinutes(15)), eq(Duration.ofDays(7))))
+            .thenReturn(onboardingPair);
+        when(jwtTokenIssuer.hashRefreshToken("onboarding.rt")).thenReturn("hashed-onboarding-rt");
+
+        SignupIdentityResponse response = signupService.completeIdentityVerification(signupId, new SignupIdentityRequest(ivId));
+
+        assertThat(response.status()).isEqualTo("PENDING");
+        assertThat(response.nextStep()).isEqualTo("ACCOUNT");
+        assertThat(response.name()).isEqualTo("홍길동");
+        assertThat(response.birthDateMasked()).isEqualTo("2007.12.**");
+        assertThat(response.phoneMasked()).isEqualTo("010-****-5678");
+        assertThat(response.tokens()).isEqualTo(onboardingPair);
+        assertThat(response.resumeLoginId()).isNull();
+        verify(memberSessionRepository).saveSession(eq(77L), anyString(), eq("hashed-onboarding-rt"), eq("ONBOARDING"), eq(Duration.ofDays(7)));
+        verify(identityVerificationTicketRepository).consumeSignupTicket(signupId, ivId);
+        verify(signupReservationRepository).releaseReservation(signupId, "baro2026");
+    }
+
+    @Test
+    void KST_기준_만_19세_미만이면_422_UNDERAGE를_던지고_임시_예약과_티켓을_해제한다() {
+        String signupId = "11111111-2222-3333-4444-555555555555";
+        String ivId = "iv_11112222333344445555666677778888";
+        SignupReservation reservation = new SignupReservation("baro2026", "$2a$10$hash", "rt-hash", FIXED_NOW.plus(Duration.ofMinutes(20)));
+        AgreedTermsRecord agreed = new AgreedTermsRecord(FIXED_NOW.minusSeconds(10), Map.of(TermsCode.SERVICE, "2026-12-01"));
+        IdentityVerificationTicket ticket = new IdentityVerificationTicket(ivId, IdentityVerificationPurpose.SIGNUP, signupId, FIXED_NOW.minusSeconds(10));
+        // 2007-12-19 출생은 KST 2026-12-18 기준 만 19세 하루 전(미성년)
+        VerifiedIdentity underage = new VerifiedIdentity(ivId, "raw-ci", "김미성", LocalDate.of(2007, 12, 19), "01012345678", FIXED_NOW.minusSeconds(2));
+
+        when(signupReservationRepository.findReservation(signupId)).thenReturn(Optional.of(reservation));
+        when(signupReservationRepository.findTermsAgreement(signupId)).thenReturn(Optional.of(agreed));
+        when(identityVerificationTicketRepository.findSignupTicket(signupId)).thenReturn(Optional.of(ticket));
+        when(identityVerificationService.verifyForSignup(ivId)).thenReturn(underage);
+
+        assertThatThrownBy(() -> signupService.completeIdentityVerification(signupId, new SignupIdentityRequest(ivId)))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(UserErrorCode.UNDERAGE);
+
+        verify(identityVerificationTicketRepository).consumeSignupTicket(signupId, ivId);
+        verify(signupReservationRepository).releaseReservation(signupId, "baro2026");
+        verifyNoInteractions(signupPersistenceService, memberSessionRepository);
+    }
+
+    @Test
+    void 포트원_일시_장애_503이면_예약과_티켓을_소비하지_않고_유지한다() {
+        String signupId = "11111111-2222-3333-4444-555555555555";
+        String ivId = "iv_11112222333344445555666677778888";
+        SignupReservation reservation = new SignupReservation("baro2026", "$2a$10$hash", "rt-hash", FIXED_NOW.plus(Duration.ofMinutes(20)));
+        AgreedTermsRecord agreed = new AgreedTermsRecord(FIXED_NOW.minusSeconds(10), Map.of(TermsCode.SERVICE, "2026-12-01"));
+        IdentityVerificationTicket ticket = new IdentityVerificationTicket(ivId, IdentityVerificationPurpose.SIGNUP, signupId, FIXED_NOW.minusSeconds(10));
+
+        when(signupReservationRepository.findReservation(signupId)).thenReturn(Optional.of(reservation));
+        when(signupReservationRepository.findTermsAgreement(signupId)).thenReturn(Optional.of(agreed));
+        when(identityVerificationTicketRepository.findSignupTicket(signupId)).thenReturn(Optional.of(ticket));
+        when(identityVerificationService.verifyForSignup(ivId)).thenThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+
+        assertThatThrownBy(() -> signupService.completeIdentityVerification(signupId, new SignupIdentityRequest(ivId)))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+
+        verifyNoInteractions(signupPersistenceService, memberSessionRepository);
+    }
+
+    @Test
+    void 발급된_티켓_ID와_요청_ID가_다르면_포트원_호출_없이_422_IDENTITY_NOT_VERIFIED를_던진다() {
+        String signupId = "11111111-2222-3333-4444-555555555555";
+        SignupReservation reservation = new SignupReservation("baro2026", "$2a$10$hash", "rt-hash", FIXED_NOW.plus(Duration.ofMinutes(20)));
+        AgreedTermsRecord agreed = new AgreedTermsRecord(FIXED_NOW.minusSeconds(10), Map.of(TermsCode.SERVICE, "2026-12-01"));
+        IdentityVerificationTicket ticket = new IdentityVerificationTicket("iv_real", IdentityVerificationPurpose.SIGNUP, signupId, FIXED_NOW.minusSeconds(10));
+
+        when(signupReservationRepository.findReservation(signupId)).thenReturn(Optional.of(reservation));
+        when(signupReservationRepository.findTermsAgreement(signupId)).thenReturn(Optional.of(agreed));
+        when(identityVerificationTicketRepository.findSignupTicket(signupId)).thenReturn(Optional.of(ticket));
+
+        assertThatThrownBy(() -> signupService.completeIdentityVerification(signupId, new SignupIdentityRequest("iv_forged")))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(UserErrorCode.IDENTITY_NOT_VERIFIED);
+
+        verifyNoInteractions(identityVerificationService, signupPersistenceService, memberSessionRepository);
     }
 
     private static TermsAgreementRequest validSignupTermsRequest() {
