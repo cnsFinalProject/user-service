@@ -10,9 +10,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.br.user.entity.TermsCode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -153,5 +156,40 @@ class SignupReservationRepositoryTest {
         )).isInstanceOf(IllegalArgumentException.class);
 
         verifyNoInteractions(stringRedisTemplate);
+    }
+
+    @Test
+    void 약관_동의는_별도_키에_단일_Lua로_원자_기록하고_재호출시_최초_시각을_멱등_반환한다() {
+        Instant firstAgreedAt = Instant.parse("2026-12-19T05:00:00Z");
+        Instant secondCallAt = Instant.parse("2026-12-19T05:05:00Z");
+        Map<TermsCode, String> terms = Map.of(TermsCode.SERVICE, "2026-12-01");
+        String storedJson = "{\"agreedAt\":\"" + firstAgreedAt + "\",\"agreedTerms\":{\"SERVICE\":\"2026-12-01\"}}";
+
+        when(stringRedisTemplate.execute(
+            eq(SignupReservationRepository.RECORD_TERMS_AGREEMENT_SCRIPT),
+            eq(List.of("{signup}:req:signup-1", "{signup}:terms:signup-1")),
+            any(String.class)
+        )).thenReturn(storedJson);
+
+        Optional<Instant> result = repository.recordTermsAgreement("signup-1", terms, secondCallAt);
+
+        assertThat(result).contains(firstAgreedAt);
+    }
+
+    @Test
+    void 가입_예약이_만료되면_약관_동의_Lua는_empty를_반환한다() {
+        when(stringRedisTemplate.execute(
+            eq(SignupReservationRepository.RECORD_TERMS_AGREEMENT_SCRIPT),
+            eq(List.of("{signup}:req:expired-1", "{signup}:terms:expired-1")),
+            any(String.class)
+        )).thenReturn("");
+
+        Optional<Instant> result = repository.recordTermsAgreement(
+            "expired-1",
+            Map.of(TermsCode.SERVICE, "2026-12-01"),
+            Instant.parse("2026-12-19T05:00:00Z")
+        );
+
+        assertThat(result).isEmpty();
     }
 }

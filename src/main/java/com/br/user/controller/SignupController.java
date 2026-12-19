@@ -5,6 +5,8 @@ import com.br.user.dto.SignupIdentityRequest;
 import com.br.user.dto.SignupStartRequest;
 import com.br.user.dto.SignupStartResponse;
 import com.br.user.dto.TermsAgreementRequest;
+import com.br.user.dto.TermsAgreementResponse;
+import com.br.user.dto.TermsListResponse;
 import com.br.user.service.SignupService;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
@@ -16,6 +18,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -59,14 +62,17 @@ public class SignupController {
 
     @Operation(summary = "API-USR-03 / F-USR-07 약관 목록 조회")
     @GetMapping("/terms")
-    public void getTerms(@RequestParam(defaultValue = "SIGNUP") String scope) {
-        signupService.getTerms(scope);
+    public TermsListResponse getTerms(@RequestParam(defaultValue = "SIGNUP") String scope) {
+        return signupService.getTerms(scope);
     }
 
     @Operation(summary = "API-USR-04 / F-USR-07 약관 동의")
     @PutMapping("/me/terms-agreements")
-    public void agreeTerms(@Valid @RequestBody TermsAgreementRequest request) {
-        signupService.agreeTerms(request);
+    public TermsAgreementResponse agreeTerms(
+        @RequestHeader(value = "X-Signup-Id", required = false) String signupId,
+        @Valid @RequestBody TermsAgreementRequest request
+    ) {
+        return signupService.agreeTerms(signupId, request);
     }
 
     @Operation(summary = "API-USR-05 / F-USR-05 가입 본인인증")

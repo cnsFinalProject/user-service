@@ -2,6 +2,8 @@ package com.br.user.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 
 import com.br.common.error.BusinessException;
@@ -10,13 +12,19 @@ import com.br.user.client.IdentityVerificationClient;
 import com.br.user.client.IdentityVerificationRejectedException;
 import com.br.user.client.IdentityVerificationRejectedException.Reason;
 import com.br.user.client.VerifiedIdentity;
+import com.br.user.entity.IdentityVerificationPurpose;
+import com.br.user.repository.IdentityVerificationTicket;
+import com.br.user.repository.IdentityVerificationTicketRepository;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
@@ -25,11 +33,82 @@ import org.springframework.http.HttpStatus;
 @DisplayName("공용 본인인증 서비스 단위 테스트")
 class IdentityVerificationServiceTest {
 
+    private static final Instant FIXED_NOW = Instant.parse("2026-12-19T05:00:00Z");
+
     @Mock
     private IdentityVerificationClient identityVerificationClient;
 
-    @InjectMocks
+    @Mock
+    private IdentityVerificationTicketRepository ticketRepository;
+
     private IdentityVerificationService identityVerificationService;
+
+    @BeforeEach
+    void setUp() {
+        identityVerificationService = new IdentityVerificationService(
+            identityVerificationClient,
+            ticketRepository,
+            Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
+        );
+    }
+
+    @Test
+    @DisplayName("회원가입용 본인인증 ID 발급 시 iv_ 35자 포맷을 생성해 Valkey 티켓 저장소에 위임한다")
+    void 회원가입용_본인인증_ID를_발급한다() {
+        given(ticketRepository.issueSignupTicket(
+            eq("signup-uuid-1"),
+            any(String.class),
+            eq(FIXED_NOW),
+            eq(IdentityVerificationService.DEFAULT_TICKET_TTL)
+        )).willAnswer(inv -> Optional.of(inv.getArgument(1, String.class)));
+
+        String issuedId = identityVerificationService.issueForSignup("signup-uuid-1");
+
+        assertThat(issuedId)
+            .startsWith("iv_")
+            .hasSize(35)
+            .matches("^iv_[0-9a-f]{32}$");
+    }
+
+    @Test
+    @DisplayName("가입 예약이 만료된 상태에서 본인인증 ID 발급을 요청하면 410 SIGNUP_EXPIRED를 던진다")
+    void 가입_예약_만료시_본인인증_ID_발급은_SIGNUP_EXPIRED로_거절한다() {
+        given(ticketRepository.issueSignupTicket(any(), any(), any(), any())).willReturn(Optional.empty());
+
+        assertThatThrownBy(() -> identityVerificationService.issueForSignup("expired-signup-id"))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(ex -> {
+                BusinessException be = (BusinessException) ex;
+                assertThat(be.getErrorCode()).isEqualTo(UserErrorCode.SIGNUP_EXPIRED);
+                assertThat(be.getErrorCode().status()).isEqualTo(HttpStatus.GONE);
+            });
+    }
+
+    @Test
+    @DisplayName("일반 목적(RESET_PIN 등) 본인인증 ID를 발급한다")
+    void 일반_목적_본인인증_ID를_발급한다() {
+        given(ticketRepository.issueGeneralTicket(
+            any(String.class),
+            eq(IdentityVerificationPurpose.RESET_PIN),
+            eq("42"),
+            eq(FIXED_NOW),
+            eq(IdentityVerificationService.DEFAULT_TICKET_TTL)
+        )).willAnswer(inv -> new IdentityVerificationTicket(
+            inv.getArgument(0, String.class),
+            IdentityVerificationPurpose.RESET_PIN,
+            "42",
+            FIXED_NOW
+        ));
+
+        IdentityVerificationTicket ticket = identityVerificationService.issueGeneral(
+            IdentityVerificationPurpose.RESET_PIN,
+            "42"
+        );
+
+        assertThat(ticket.identityVerificationId()).matches("^iv_[0-9a-f]{32}$");
+        assertThat(ticket.purpose()).isEqualTo(IdentityVerificationPurpose.RESET_PIN);
+        assertThat(ticket.ownerId()).isEqualTo("42");
+    }
 
     @Test
     @DisplayName("포트원 클라이언트가 정상 검증 결과를 반환하면 그대로 돌려준다")
