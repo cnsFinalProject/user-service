@@ -99,11 +99,9 @@ public class PortOneIdentityVerificationClient implements IdentityVerificationCl
                 log.error("포트원 본인인증 API 일시 오류가 발생했습니다. status={}", status);
                 throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
             }
-            log.warn("포트원 본인인증 조회가 거절되었습니다. status={}", status);
-            throw new IdentityVerificationRejectedException(
-                Reason.NOT_VERIFIED,
-                "본인인증 조회 요청이 거절되었습니다."
-            );
+            // 400 등 요청/설정 오류는 사용자가 재인증해도 해결되지 않으므로 NOT_VERIFIED와 분리한다.
+            log.error("포트원 본인인증 요청 또는 설정 오류가 발생했습니다. status={}", status);
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         } catch (RestClientException e) {
             log.error(
                 "포트원 본인인증 조회 중 통신 또는 응답 처리 오류가 발생했습니다. exception={}",
@@ -130,23 +128,38 @@ public class PortOneIdentityVerificationClient implements IdentityVerificationCl
             );
         }
 
+        // 포트원 스키마상 phoneNumber·name·birthDate는 채널/계약에 따라 선택 필드일 수 있으며,
+        // INT-USR-04(서명 확인)는 ci와 verifiedAt만 필요하므로 공통 최소 필수값(ci, verifiedAt)만 강제한다.
         VerifiedCustomer customer = response.verifiedCustomer();
         if (customer == null
             || isBlank(customer.ci())
-            || isBlank(customer.name())
-            || isBlank(customer.birthDate())
-            || isBlank(customer.phoneNumber())
             || response.verifiedAt() == null) {
-            log.warn("포트원 본인인증 응답에 필수 본인 정보가 누락되었습니다.");
+            log.warn("포트원 본인인증 응답에 필수 식별 정보(ci 또는 verifiedAt)가 누락되었습니다.");
             throw new IdentityVerificationRejectedException(
                 Reason.INCOMPLETE_CUSTOMER,
                 "본인인증 결과에 필수 정보가 누락되었습니다."
             );
         }
 
-        LocalDate birthDate;
+        LocalDate birthDate = parseOptionalBirthDate(customer.birthDate());
+
+        return new VerifiedIdentity(
+            requestedId,
+            customer.ci().strip(),
+            stripToNull(customer.name()),
+            birthDate,
+            stripToNull(customer.phoneNumber()),
+            response.verifiedAt()
+        );
+    }
+
+    private static LocalDate parseOptionalBirthDate(String rawBirthDate) {
+        String normalized = stripToNull(rawBirthDate);
+        if (normalized == null) {
+            return null;
+        }
         try {
-            birthDate = LocalDate.parse(customer.birthDate().strip());
+            return LocalDate.parse(normalized);
         } catch (DateTimeParseException e) {
             log.warn("포트원 본인인증 생년월일 형식이 올바르지 않습니다.");
             throw new IdentityVerificationRejectedException(
@@ -154,15 +167,14 @@ public class PortOneIdentityVerificationClient implements IdentityVerificationCl
                 "본인인증 생년월일 형식이 올바르지 않습니다."
             );
         }
+    }
 
-        return new VerifiedIdentity(
-            requestedId,
-            customer.ci().strip(),
-            customer.name().strip(),
-            birthDate,
-            customer.phoneNumber().strip(),
-            response.verifiedAt()
-        );
+    private static String stripToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String stripped = value.strip();
+        return stripped.isEmpty() ? null : stripped;
     }
 
     private static String sanitizeStatus(String status) {

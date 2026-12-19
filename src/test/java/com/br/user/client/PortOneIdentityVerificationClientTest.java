@@ -167,7 +167,36 @@ class PortOneIdentityVerificationClientTest {
     }
 
     @Test
-    @DisplayName("VERIFIED 응답이라도 필수 개인정보가 누락되면 INCOMPLETE_CUSTOMER로 거절한다")
+    @DisplayName("phoneNumber·name·birthDate가 없어도 ci와 verifiedAt이 있으면 정상 매핑한다 (INT-USR-04 호환)")
+    void 선택필드_없이도_ci와_verifiedAt만으로_정상_매핑한다() {
+        TestFixture fixture = createFixture(null);
+        String body = """
+            {
+              "status": "VERIFIED",
+              "id": "iv_20261219_test0001",
+              "verifiedCustomer": {
+                "ci": "fake-ci-only-0003"
+              },
+              "verifiedAt": "2026-12-19T03:00:00Z"
+            }
+            """;
+
+        fixture.server().expect(requestTo(BASE_URL + "/identity-verifications/" + TEST_IV_ID))
+            .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+
+        VerifiedIdentity result = fixture.client().verify(TEST_IV_ID);
+
+        fixture.server().verify();
+        assertThat(result.identityVerificationId()).isEqualTo(TEST_IV_ID);
+        assertThat(result.ci()).isEqualTo("fake-ci-only-0003");
+        assertThat(result.name()).isNull();
+        assertThat(result.birthDate()).isNull();
+        assertThat(result.phoneNumber()).isNull();
+        assertThat(result.verifiedAt()).isEqualTo(Instant.parse("2026-12-19T03:00:00Z"));
+    }
+
+    @Test
+    @DisplayName("VERIFIED 응답이라도 필수 식별 정보(ci)가 누락되면 INCOMPLETE_CUSTOMER로 거절한다")
     void 필수_본인정보_누락은_거절한다() {
         TestFixture fixture = createFixture(null);
         String body = """
@@ -235,9 +264,9 @@ class PortOneIdentityVerificationClientTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {401, 403, 429, 500, 502, 503})
-    @DisplayName("포트원 인증 설정 오류(401/403), 한도 초과(429), 서버 오류(5xx)는 503 UPSTREAM_UNAVAILABLE로 변환한다")
-    void 포트원_장애_및_인증오류는_UPSTREAM_UNAVAILABLE로_변환한다(int statusCode) {
+    @ValueSource(ints = {400, 401, 403, 429, 500, 502, 503})
+    @DisplayName("포트원 요청/설정 오류(400/401/403), 한도 초과(429), 서버 오류(5xx)는 503 UPSTREAM_UNAVAILABLE로 변환한다")
+    void 포트원_장애_및_요청설정오류는_UPSTREAM_UNAVAILABLE로_변환한다(int statusCode) {
         TestFixture fixture = createFixture(null);
 
         fixture.server().expect(requestTo(BASE_URL + "/identity-verifications/" + TEST_IV_ID))
