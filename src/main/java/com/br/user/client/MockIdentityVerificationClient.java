@@ -7,7 +7,7 @@ import org.springframework.stereotype.Component;
  * 로컬 개발 및 테스트용 Mock 본인인증 구현체.
  */
 @Component
-@Profile("local")
+@Profile({"local", "test"})
 public class MockIdentityVerificationClient implements IdentityVerificationClient {
 
     @Override

@@ -40,7 +40,6 @@ public class SignupService {
         //  1) SIGNUP 가입 요청 토큰과 identityVerificationId 1:1 연결 검증
         //  2) 포트원 본인인증 조회(트랜잭션 밖) · 인증 완료 여부/CI 유효성 확인 · 인증 결과 재사용 차단
         //  3) 중복 가입(ACTIVE 409 / 유효 PENDING 재개) 판정 후 DB 4개 표 단일 트랜잭션 저장(PENDING)
-        identityVerificationService.verifyForSignup(request.identityVerificationId());
-        throw new UnsupportedOperationException("TODO: API-USR-05 회원가입 DB 저장 미구현");
+        throw new UnsupportedOperationException("TODO: API-USR-05 회원가입 본인인증 및 DB 저장 미구현");
     }
 }

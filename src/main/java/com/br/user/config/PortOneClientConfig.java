@@ -12,10 +12,10 @@ import org.springframework.web.client.RestClient;
 
 /**
  * 포트원 V2 외부 API 호출용 {@link RestClient} 설정.
- * {@code local} 프로필에서는 {@code MockIdentityVerificationClient}를 사용하므로 빈을 생성하지 않는다.
+ * {@code local}/{@code test} 프로필에서는 {@code MockIdentityVerificationClient}를 사용하므로 빈을 생성하지 않는다.
  */
 @Configuration
-@Profile("!local")
+@Profile("!local & !test")
 @EnableConfigurationProperties(PortOneProperties.class)
 public class PortOneClientConfig {
 
@@ -25,7 +25,7 @@ public class PortOneClientConfig {
     public RestClient portOneRestClient(PortOneProperties properties) {
         if (properties.apiSecret().isBlank()) {
             throw new IllegalStateException(
-                "PORTONE_API_SECRET이 설정되지 않았습니다. local 외 환경에서는 포트원 V2 API Secret이 필수입니다."
+                "PORTONE_API_SECRET이 설정되지 않았습니다. local/test 외 환경에서는 포트원 V2 API Secret이 필수입니다."
             );
         }
 

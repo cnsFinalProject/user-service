@@ -31,7 +31,7 @@ import org.springframework.web.client.RestClientResponseException;
  */
 @Slf4j
 @Component
-@Profile("!local")
+@Profile("!local & !test")
 public class PortOneIdentityVerificationClient implements IdentityVerificationClient {
 
     private static final String VERIFIED_STATUS = "VERIFIED";
