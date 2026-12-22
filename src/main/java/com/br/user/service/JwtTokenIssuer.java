@@ -86,6 +86,38 @@ public class JwtTokenIssuer {
         return new TokenPair(accessToken, accessExpiresAt, refreshToken, refreshExpiresAt);
     }
 
+    /**
+     * API-USR-08 가입 완료 및 정식 로그인용 일반 회원 TokenPair(typ=USER, sid 포함)를 발급한다.
+     */
+    public TokenPair issueUserTokens(
+        Long memberSn,
+        String sessionId,
+        Instant issuedAt,
+        Duration accessTtl,
+        Duration refreshTtl
+    ) {
+        if (issuedAt == null || accessTtl == null || refreshTtl == null
+            || accessTtl.isZero() || accessTtl.isNegative()
+            || refreshTtl.isZero() || refreshTtl.isNegative()) {
+            throw new IllegalArgumentException("USER 토큰 유효 기한은 0보다 커야 합니다.");
+        }
+        Instant accessExpiresAt = issuedAt.plus(accessTtl);
+        Instant refreshExpiresAt = issuedAt.plus(refreshTtl);
+
+        JWTClaimsSet claims = new JWTClaimsSet.Builder()
+            .issuer(ISSUER)
+            .subject(String.valueOf(memberSn))
+            .claim("typ", "USER")
+            .claim("sid", sessionId)
+            .issueTime(Date.from(issuedAt))
+            .expirationTime(Date.from(accessExpiresAt))
+            .build();
+
+        String accessToken = sign(claims);
+        String refreshToken = generateOpaqueRefreshToken();
+        return new TokenPair(accessToken, accessExpiresAt, refreshToken, refreshExpiresAt);
+    }
+
     /** Refresh Token을 Valkey에 안전하게 보관하기 위한 SHA-256 16진수 해시. */
     public String hashRefreshToken(String refreshToken) {
         try {

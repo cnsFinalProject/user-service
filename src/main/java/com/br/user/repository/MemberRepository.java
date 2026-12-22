@@ -34,4 +34,29 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
         @Param("cutoff") Instant cutoff,
         @Param("now") Instant now
     );
+
+    /**
+     * API-USR-08 가입 완료: 유효한 PENDING 회원(7일 이내)을 조건부로 ACTIVE 전환하고 PIN 해시를 저장한다.
+     * 동일 회원의 동시 완료·만료와의 경쟁을 막기 위해 stts_cd = 'PENDING' AND crt_dt > :cutoff 조건을 강제한다.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+        update Member m
+           set m.sttsCd = com.br.user.entity.MemberStatus.ACTIVE,
+               m.pinHash = :pinHash,
+               m.pinFailCnt = 0,
+               m.pinLckDt = null,
+               m.lastMdfrId = :modifierId,
+               m.mdfcnDt = :now
+         where m.sn = :sn
+           and m.sttsCd = com.br.user.entity.MemberStatus.PENDING
+           and m.crtDt > :cutoff
+        """)
+    int activatePendingMember(
+        @Param("sn") Long sn,
+        @Param("pinHash") String pinHash,
+        @Param("cutoff") Instant cutoff,
+        @Param("now") Instant now,
+        @Param("modifierId") String modifierId
+    );
 }

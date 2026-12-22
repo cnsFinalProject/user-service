@@ -59,8 +59,14 @@ public class Member {
     @Column(name = "pin_lck_dt")
     private Instant pinLckDt;
 
+    @Column(name = "frst_rgtr_id", nullable = false, length = 50)
+    private String frstRgtrId;
+
     @Column(name = "crt_dt", nullable = false, updatable = false)
     private Instant crtDt;
+
+    @Column(name = "last_mdfr_id", nullable = false, length = 50)
+    private String lastMdfrId;
 
     @Column(name = "mdfcn_dt", nullable = false)
     private Instant mdfcnDt;
@@ -76,10 +82,13 @@ public class Member {
         String telnoHash,
         String ciHash,
         MemberStatus sttsCd,
+        String frstRgtrId,
         Instant crtDt,
+        String lastMdfrId,
         Instant mdfcnDt
     ) {
         Instant now = crtDt != null ? crtDt : Instant.now();
+        String actor = frstRgtrId != null ? frstRgtrId : "SVC:user-service";
         this.rlnm = rlnm;
         this.brdt = brdt;
         this.telnoEnc = telnoEnc;
@@ -87,7 +96,9 @@ public class Member {
         this.ciHash = ciHash;
         this.sttsCd = sttsCd != null ? sttsCd : MemberStatus.PENDING;
         this.pinFailCnt = 0;
+        this.frstRgtrId = actor;
         this.crtDt = now;
+        this.lastMdfrId = lastMdfrId != null ? lastMdfrId : actor;
         this.mdfcnDt = mdfcnDt != null ? mdfcnDt : now;
     }
 

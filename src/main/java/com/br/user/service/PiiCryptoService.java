@@ -65,16 +65,45 @@ public class PiiCryptoService {
         return sha256Hex(normalizePhone(rawPhone));
     }
 
+    /** 계좌번호에서 하이픈·공백 등을 제거하고 숫자만 추출한다. */
+    public String normalizeAccountNumber(String rawAccountNumber) {
+        if (rawAccountNumber == null) {
+            return "";
+        }
+        return rawAccountNumber.replaceAll("[^0-9]", "");
+    }
+
+    /** 정규화한 계좌번호를 SHA-256 64자 소문자 16진수 해시(bacnt_no_hash)로 변환한다. */
+    public String hashAccountNumber(String rawAccountNumber) {
+        String normalized = normalizeAccountNumber(rawAccountNumber);
+        if (normalized.isEmpty()) {
+            throw new IllegalArgumentException("계좌번호가 비어 있습니다.");
+        }
+        return sha256Hex(normalized);
+    }
+
+    /** 정규화한 계좌번호를 AES-256-GCM으로 암호화(bacnt_no_enc)한다. */
+    public byte[] encryptAccountNumber(String rawAccountNumber) {
+        String normalized = normalizeAccountNumber(rawAccountNumber);
+        if (normalized.isEmpty()) {
+            throw new IllegalArgumentException("계좌번호가 비어 있습니다.");
+        }
+        return encryptUtf8(normalized, "계좌번호 암호화에 실패했습니다.");
+    }
+
     /** 정규화한 휴대폰 번호를 AES-256-GCM으로 암호화한다. */
     public byte[] encryptPhone(String rawPhone) {
-        String normalized = normalizePhone(rawPhone);
+        return encryptUtf8(normalizePhone(rawPhone), "휴대폰 번호 암호화에 실패했습니다.");
+    }
+
+    private byte[] encryptUtf8(String plainText, String errorMessage) {
         byte[] iv = new byte[GCM_IV_BYTES];
         SECURE_RANDOM.nextBytes(iv);
 
         try {
             Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_BITS, iv));
-            byte[] cipherText = cipher.doFinal(normalized.getBytes(StandardCharsets.UTF_8));
+            byte[] cipherText = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
 
             ByteBuffer buffer = ByteBuffer.allocate(1 + iv.length + cipherText.length);
             buffer.put(FORMAT_VERSION_V1);
@@ -82,7 +111,7 @@ public class PiiCryptoService {
             buffer.put(cipherText);
             return buffer.array();
         } catch (Exception e) {
-            throw new IllegalStateException("휴대폰 번호 암호화에 실패했습니다.", e);
+            throw new IllegalStateException(errorMessage, e);
         }
     }
 

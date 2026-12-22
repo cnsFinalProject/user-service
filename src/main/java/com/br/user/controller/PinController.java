@@ -1,0 +1,34 @@
+package com.br.user.controller;
+
+import com.br.user.dto.CompleteSignupRequest;
+import com.br.user.dto.CompleteSignupResponse;
+import com.br.user.service.SignupCompleteService;
+import io.swagger.v3.oas.annotations.Operation;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 송금·상환 PIN 및 가입 완료(API-USR-08) HTTP 진입점.
+ */
+@RestController
+@RequestMapping("/api/v1/me/pin")
+@RequiredArgsConstructor
+public class PinController {
+
+    private final SignupCompleteService signupCompleteService;
+
+    @Operation(summary = "API-USR-08 / F-USR-08-2 가입 완료(주계좌 확정 · PIN 설정 · ACTIVE 전환)")
+    @PutMapping
+    public CompleteSignupResponse completeSignup(
+        @RequestHeader(value = "X-User-Id", required = false) String userId,
+        @RequestHeader(value = "X-Session-Id", required = false) String sessionId,
+        @Valid @RequestBody CompleteSignupRequest request
+    ) {
+        return signupCompleteService.completeSignup(userId, sessionId, request);
+    }
+}

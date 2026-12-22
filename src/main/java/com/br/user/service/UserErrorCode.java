@@ -18,7 +18,12 @@ public enum UserErrorCode implements ErrorCode {
     IDENTITY_NOT_VERIFIED(HttpStatus.UNPROCESSABLE_CONTENT, "본인인증이 완료되지 않았어요. 다시 시도해 주세요."),
     IDENTITY_MISMATCH(HttpStatus.FORBIDDEN, "본인인증 정보가 회원 정보와 일치하지 않아요."),
     UNDERAGE(HttpStatus.UNPROCESSABLE_CONTENT, "만 19세 이상만 가입할 수 있어요."),
-    DUPLICATE_IDENTITY(HttpStatus.CONFLICT, "이미 가입된 본인인증 정보예요.");
+    DUPLICATE_IDENTITY(HttpStatus.CONFLICT, "이미 가입된 본인인증 정보예요."),
+    PIN_POLICY(HttpStatus.UNPROCESSABLE_CONTENT, "쓸 수 없는 PIN이에요. 같은 숫자·이어지는 숫자·생년월일을 피해 6자리 숫자로 정해 주세요."),
+    PIN_CONFIRM_MISMATCH(HttpStatus.UNPROCESSABLE_CONTENT, "PIN과 PIN 확인이 일치하지 않아요."),
+    ACCOUNT_NOT_CANDIDATE(HttpStatus.UNPROCESSABLE_CONTENT, "선택할 수 없는 계좌예요. 계좌 목록을 다시 확인해 주세요."),
+    ACCOUNT_OWNER_MISMATCH(HttpStatus.UNPROCESSABLE_CONTENT, "본인 명의 계좌만 주계좌로 등록할 수 있어요."),
+    CONSENT_REQUIRED(HttpStatus.UNPROCESSABLE_CONTENT, "오픈뱅킹 필수 약관에 모두 동의해 주세요.");
 
     private final HttpStatus status;
     private final String message;
