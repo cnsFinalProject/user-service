@@ -16,22 +16,16 @@ class MockTradeAccountClientTest {
     private final UnconfiguredTradeAccountClient unconfiguredClient = new UnconfiguredTradeAccountClient();
 
     @Test
-    void Mock_클라이언트는_INT_TR_01_계약과_시드_기준_모의은행_A_B_목록을_반환한다() {
+    void Mock_클라이언트는_명세와_시드_기준에_맞춰_모의은행_A_계좌_1건을_반환한다() {
         List<TradeAccountCandidate> candidates = mockClient.listAccountCandidates(10L);
 
-        assertThat(candidates).hasSize(2);
-        assertThat(candidates)
-            .extracting(TradeAccountCandidate::bankCode)
-            .containsExactly("901", "902");
-        assertThat(candidates)
-            .extracting(TradeAccountCandidate::bankName)
-            .containsExactly("모의은행 A", "모의은행 B");
-        assertThat(candidates)
-            .allSatisfy(c -> {
-                assertThat(c.maskedNumber()).contains("***");
-                assertThat(c.holderName()).isNotBlank();
-                assertThat(c.fintechUseNum()).hasSize(24);
-            });
+        assertThat(candidates).hasSize(1);
+        TradeAccountCandidate candidate = candidates.get(0);
+        assertThat(candidate.bankCode()).isEqualTo("901");
+        assertThat(candidate.bankName()).isEqualTo("모의은행 A");
+        assertThat(candidate.maskedNumber()).contains("***");
+        assertThat(candidate.holderName()).isNotBlank();
+        assertThat(candidate.fintechUseNum()).hasSize(24);
     }
 
     @Test
