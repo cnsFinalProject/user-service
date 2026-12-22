@@ -62,8 +62,8 @@ class PortOneClientConfigTest {
 
         assertThat(restClient).isNotNull();
         assertThat(properties.baseUrl()).isEqualTo(PortOneProperties.DEFAULT_BASE_URL);
-        assertThat(properties.connectTimeout()).isEqualTo(PortOneProperties.DEFAULT_CONNECT_TIMEOUT);
-        assertThat(properties.readTimeout()).isEqualTo(PortOneProperties.DEFAULT_READ_TIMEOUT);
+        assertThat(properties.connectTimeout()).isEqualTo(Duration.ofSeconds(2));
+        assertThat(properties.readTimeout()).isEqualTo(Duration.ofSeconds(7));
         assertThat(properties.toString())
             .doesNotContain("fake-portone-secret")
             .contains("[REDACTED]");

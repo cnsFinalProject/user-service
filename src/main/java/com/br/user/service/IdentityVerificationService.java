@@ -65,10 +65,22 @@ public class IdentityVerificationService {
     }
 
     /**
+     * 공용 본인인증 확인 토큰 발급(API-USR-16)용 포트원 결과 조회 (트랜잭션 밖 호출).
+     * 응답에 실명·생년월일·휴대폰 마스킹 및 CI 대조가 모두 필요하므로 필수 필드가 누락되면 422 IDENTITY_NOT_VERIFIED를 던진다.
+     */
+    public VerifiedIdentity verifyForRecovery(String identityVerificationId) {
+        return verifyWithFullProfile(identityVerificationId, "공용 본인인증");
+    }
+
+    /**
      * 회원가입(API-USR-05)용 본인인증 조회 (트랜잭션 밖 호출).
      * 공용 조회 결과에 가입 필수 정보(ci, 실명, 생년월일, 휴대폰 번호, 인증 시각)가 모두 존재해야 통과한다.
      */
     public VerifiedIdentity verifyForSignup(String identityVerificationId) {
+        return verifyWithFullProfile(identityVerificationId, "회원가입 본인인증");
+    }
+
+    private VerifiedIdentity verifyWithFullProfile(String identityVerificationId, String contextLabel) {
         VerifiedIdentity verified = verify(identityVerificationId);
         if (verified == null
             || isBlank(verified.ci())
@@ -76,7 +88,7 @@ public class IdentityVerificationService {
             || verified.birthDate() == null
             || isBlank(verified.phoneNumber())
             || verified.verifiedAt() == null) {
-            log.warn("회원가입 본인인증 응답에 필수 본인 정보가 누락되었습니다.");
+            log.warn("{} 응답에 필수 본인 정보가 누락되었습니다.", contextLabel);
             throw new BusinessException(UserErrorCode.IDENTITY_NOT_VERIFIED);
         }
         return verified;
@@ -84,11 +96,6 @@ public class IdentityVerificationService {
 
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
-    }
-
-    public String issueVerificationToken(String identityVerificationId, IdentityVerificationPurpose purpose) {
-        // TODO: WBS 3.2.4 — API-USR-16 용도별 5분 1회용 확인 토큰 발급 (Valkey)
-        throw new UnsupportedOperationException("TODO: issueVerificationToken 구현 예정");
     }
 
     /**
