@@ -2,9 +2,10 @@
 # infrastructure/local/.env(docker compose up -d 시 자동 생성)의 JWT_PRIVATE_KEY_LOCATION · SERVICE_TOKEN을 자동 로드한다.
 spring:
   config:
+    # 기본 배치(../infrastructure/local/.env)가 우선하도록 상위 묶음 배치(../../infrastructure/local/.env)를 먼저 두고, JWT_PRIVATE_KEY_LOCATION · SERVICE_TOKEN 등을 bootRun · IntelliJ에서 자동 로드한다
     import:
-      - optional:file:../infrastructure/local/.env[.properties]
-      - optional:file:../../infrastructure/local/.env[.properties]
+      - "optional:file:../../infrastructure/local/.env[.properties][encoding=utf-8]"
+      - "optional:file:../infrastructure/local/.env[.properties][encoding=utf-8]"
   datasource:
     url: jdbc:mariadb://localhost:${LOCAL_DB_PORT:3307}/user_db
     username: user_app
