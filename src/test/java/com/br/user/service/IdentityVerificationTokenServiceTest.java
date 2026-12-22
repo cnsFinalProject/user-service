@@ -188,6 +188,31 @@ class IdentityVerificationTokenServiceTest {
     }
 
     @Test
+    @DisplayName("verifiedAt이 10분을 초과한 오래된 본인인증은 Valkey 선점 전에 422 IDENTITY_NOT_VERIFIED로 거절한다")
+    void 완료_시각이_10분을_초과한_본인인증은_422로_거절한다() {
+        VerifiedIdentity stale = new VerifiedIdentity(
+            "iv_stale_01",
+            "raw-ci-value",
+            "홍길동",
+            LocalDate.of(1997, 5, 14),
+            "01012345678",
+            FIXED_NOW.minusSeconds(601)
+        );
+        when(identityVerificationService.verifyForRecovery("iv_stale_01")).thenReturn(stale);
+
+        assertThatThrownBy(() -> service.issueVerificationToken(
+            null,
+            new IdentityVerificationTokenRequest("iv_stale_01", IdentityVerificationPurpose.RESET_PASSWORD, null)
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting(e -> ((BusinessException) e).getErrorCode())
+            .isEqualTo(UserErrorCode.IDENTITY_NOT_VERIFIED);
+
+        verify(verificationTokenRepository, never()).claimIdentityVerificationId(any(), any());
+        verify(verificationTokenRepository, never()).issue(any(), any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("허용되지 않은 purpose(SIGNUP 등)는 400 VALIDATION_FAILED로 거절한다")
     void 허용되지_않은_용도는_400으로_거절한다() {
         assertThatThrownBy(() -> service.issueVerificationToken(

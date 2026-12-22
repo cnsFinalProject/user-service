@@ -35,6 +35,12 @@ public class IdentityVerificationTokenService {
     /** 1회용 본인인증 확인 토큰 유효 시간 (API 명세서: 5분). */
     public static final Duration VERIFICATION_TOKEN_TTL = Duration.ofMinutes(5);
 
+    /** 포트원 본인인증 완료 시각(verifiedAt) 허용 경과 시간 (10분 초과 시 재인증 필요). */
+    public static final Duration MAX_VERIFICATION_AGE = Duration.ofMinutes(10);
+
+    /** 외부 서버(포트원)와의 소폭 시계 오차 허용 상한 (1분). */
+    private static final Duration MAX_FUTURE_CLOCK_SKEW = Duration.ofMinutes(1);
+
     /** 포트원 인증 거래 ID 재사용(Replay) 차단 보관 시간 (24시간). */
     public static final Duration USED_IDENTITY_ID_TTL = Duration.ofHours(24);
 
@@ -78,8 +84,10 @@ public class IdentityVerificationTokenService {
 
         // P1/P2: 트랜잭션 밖에서 포트원 재조회 (503 시 거래 ID 미선점 → 동일 ID 재조회 가능)
         VerifiedIdentity verified = identityVerificationService.verifyForRecovery(identityVerificationId);
-        String ciHash = piiCryptoService.hashCi(verified.ci());
         Instant now = Instant.now(clock);
+        validateVerificationFreshness(verified.verifiedAt(), now);
+
+        String ciHash = piiCryptoService.hashCi(verified.ci());
 
         // 목적별 회원 대조 (타인 인증 ID 시도 시 거래 ID를 선점하기 전에 403 차단)
         Long targetMemberSn = resolveAndValidateTargetMember(
@@ -148,6 +156,15 @@ public class IdentityVerificationTokenService {
         return persistenceService.findActiveMemberByCiHash(ciHash)
             .map(Member::getSn)
             .orElse(null);
+    }
+
+    private void validateVerificationFreshness(Instant verifiedAt, Instant now) {
+        if (verifiedAt == null
+            || verifiedAt.isBefore(now.minus(MAX_VERIFICATION_AGE))
+            || verifiedAt.isAfter(now.plus(MAX_FUTURE_CLOCK_SKEW))) {
+            log.warn("유효 시간(10분)을 초과하거나 비정상 시각인 본인인증 결과입니다.");
+            throw new BusinessException(UserErrorCode.IDENTITY_NOT_VERIFIED);
+        }
     }
 
     private static Long parseRequiredMemberSn(String rawUserId) {

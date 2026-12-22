@@ -99,6 +99,22 @@ class IdentityVerificationControllerTest {
     }
 
     @Test
+    @DisplayName("identityVerificationId가 DB 컬럼 길이(64자)를 초과하면 400 VALIDATION_FAILED를 반환한다")
+    void 본인인증_ID가_64자를_초과하면_400을_반환한다() throws Exception {
+        String tooLongId = "a".repeat(65);
+        mockMvc.perform(post("/api/v1/auth/identity-verifications")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "identityVerificationId": "%s",
+                      "purpose": "FIND_LOGIN_ID"
+                    }
+                    """.formatted(tooLongId)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+    }
+
+    @Test
     @DisplayName("본인 불일치 시 403 IDENTITY_MISMATCH를 반환한다")
     void 본인_불일치_시_403을_반환한다() throws Exception {
         when(identityVerificationTokenService.issueVerificationToken(isNull(), any()))

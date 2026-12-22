@@ -10,7 +10,7 @@ import jakarta.validation.constraints.Size;
  */
 public record IdentityVerificationTokenRequest(
     @NotBlank(message = "본인인증 ID는 필수입니다.")
-    @Size(max = 128, message = "본인인증 ID 형식이 올바르지 않습니다.")
+    @Size(max = 64, message = "본인인증 ID 형식이 올바르지 않습니다.")
     String identityVerificationId,
 
     @NotNull(message = "본인인증 용도는 필수입니다.")
