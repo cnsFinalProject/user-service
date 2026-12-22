@@ -84,12 +84,27 @@ public class SignupPersistenceService {
             if (owner.isPresent() && owner.get().isPendingExpired(pendingCutoff)) {
                 int expired = memberRepository.expirePendingIfEligible(ownerSn, pendingCutoff, now);
                 if (expired == 0) {
-                    throw new BusinessException(UserErrorCode.LOGIN_ID_TAKEN);
+                    if (memberRepository.findById(ownerSn).isPresent()
+                        || memberCredentialRepository.findByLgnId(reservation.loginId()).isPresent()) {
+                        throw new BusinessException(UserErrorCode.LOGIN_ID_TAKEN);
+                    }
+                } else {
+                    memberCredentialRepository.deleteByMbrSn(ownerSn);
+                    memberCredentialRepository.flush();
                 }
-                memberCredentialRepository.deleteByMbrSn(ownerSn);
-                memberCredentialRepository.flush();
             } else {
                 throw new BusinessException(UserErrorCode.LOGIN_ID_TAKEN);
+            }
+        }
+
+        // 2-1단계: 전화번호 해시 점유 재확인 (7일 경과 PENDING은 만료 처리 후 해제)
+        Optional<Member> existingByPhone = memberRepository.findByTelnoHash(phoneHash);
+        if (existingByPhone.isPresent()) {
+            Member phoneOwner = existingByPhone.get();
+            if (phoneOwner.isPendingExpired(pendingCutoff)) {
+                expirePendingOrThrowDuplicate(phoneOwner.getSn(), pendingCutoff, now);
+            } else {
+                throw duplicateIdentityException(phoneOwner);
             }
         }
 
@@ -146,6 +161,7 @@ public class SignupPersistenceService {
     @Transactional(readOnly = true)
     public ConfirmedSignup resolveConflictAfterIntegrityViolation(
         String ciHash,
+        String phoneHash,
         String loginId,
         Instant now,
         Duration pendingExpiration
@@ -166,6 +182,10 @@ public class SignupPersistenceService {
         if (memberCredentialRepository.findByLgnId(loginId).isPresent()) {
             throw new BusinessException(UserErrorCode.LOGIN_ID_TAKEN);
         }
+        Optional<Member> existingByPhone = memberRepository.findByTelnoHash(phoneHash);
+        if (existingByPhone.isPresent()) {
+            throw duplicateIdentityException(existingByPhone.get());
+        }
         throw new BusinessException(UserErrorCode.DUPLICATE_IDENTITY);
     }
 
@@ -173,17 +193,19 @@ public class SignupPersistenceService {
         int updated = memberRepository.expirePendingIfEligible(memberSn, pendingCutoff, now);
         if (updated == 0) {
             Member reloaded = memberRepository.findById(memberSn).orElse(null);
-            if (reloaded != null) {
-                throw duplicateIdentityException(reloaded);
+            if (reloaded == null || reloaded.getSttsCd() == MemberStatus.EXPIRED) {
+                return;
             }
-            throw new BusinessException(UserErrorCode.DUPLICATE_IDENTITY);
+            throw duplicateIdentityException(reloaded);
         }
         memberCredentialRepository.deleteByMbrSn(memberSn);
         memberCredentialRepository.flush();
     }
 
     private BusinessException duplicateIdentityException(Member existing) {
-        if (existing.getSttsCd() == MemberStatus.ACTIVE) {
+        if (existing.getSttsCd() == MemberStatus.ACTIVE
+            || existing.getSttsCd() == MemberStatus.SUSPENDED
+            || existing.getSttsCd() == MemberStatus.WITHDRAWN) {
             Optional<String> masked = memberCredentialRepository
                 .findByMbrSnAndCertTypeCd(existing.getSn(), CredentialType.LOCAL)
                 .map(MemberCredential::getLgnId)

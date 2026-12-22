@@ -72,6 +72,7 @@ class SignupPersistenceServiceTest {
     void 신규_CI이면_회원_인증수단_약관3건_본인인증이력을_단일_트랜잭션으로_저장한다() {
         when(memberRepository.findByCiHash("ci-hash-1")).thenReturn(Optional.empty());
         when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
+        when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.empty());
         when(memberRepository.saveAndFlush(any(Member.class))).thenAnswer(inv -> {
             Member m = inv.getArgument(0);
             ReflectionTestUtils.setField(m, "sn", 101L);
@@ -169,6 +170,7 @@ class SignupPersistenceServiceTest {
         when(memberRepository.expirePendingIfEligible(eq(33L), eq(NOW.minus(PENDING_EXPIRATION)), eq(NOW)))
             .thenReturn(1);
         when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
+        when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.empty());
         when(memberRepository.saveAndFlush(any(Member.class))).thenAnswer(inv -> {
             Member m = inv.getArgument(0);
             ReflectionTestUtils.setField(m, "sn", 102L);
@@ -183,6 +185,116 @@ class SignupPersistenceServiceTest {
         assertThat(result.memberSn()).isEqualTo(102L);
         assertThat(result.resumeLoginId()).isNull();
         verify(memberCredentialRepository).deleteByMbrSn(33L);
+    }
+
+    @Test
+    void 다른_CI와_아이디여도_7일_경과_PENDING이_점유한_전화번호는_만료_해제_후_신규_가입한다() {
+        Member expiredPhoneOwner = Member.builder()
+            .sttsCd(MemberStatus.PENDING)
+            .crtDt(NOW.minus(Duration.ofDays(8)))
+            .build();
+        ReflectionTestUtils.setField(expiredPhoneOwner, "sn", 44L);
+
+        when(memberRepository.findByCiHash("ci-hash-new")).thenReturn(Optional.empty());
+        when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
+        when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.of(expiredPhoneOwner));
+        when(memberRepository.expirePendingIfEligible(eq(44L), eq(NOW.minus(PENDING_EXPIRATION)), eq(NOW)))
+            .thenReturn(1);
+        when(memberRepository.saveAndFlush(any(Member.class))).thenAnswer(inv -> {
+            Member m = inv.getArgument(0);
+            ReflectionTestUtils.setField(m, "sn", 103L);
+            return m;
+        });
+
+        ConfirmedSignup result = persistenceService.confirmPendingMember(
+            sampleReservation(), sampleAgreedTerms(), sampleVerified(),
+            "ci-hash-new", "phone-hash-1", new byte[] {1}, NOW, PENDING_EXPIRATION
+        );
+
+        assertThat(result.memberSn()).isEqualTo(103L);
+        verify(memberCredentialRepository).deleteByMbrSn(44L);
+    }
+
+    @Test
+    void 최근_PENDING이나_ACTIVE가_점유한_전화번호로_다른_CI가_가입하면_409_DUPLICATE_IDENTITY를_던진다() {
+        Member recentPending = Member.builder()
+            .sttsCd(MemberStatus.PENDING)
+            .crtDt(NOW.minus(Duration.ofDays(2)))
+            .build();
+        ReflectionTestUtils.setField(recentPending, "sn", 45L);
+
+        when(memberRepository.findByCiHash("ci-hash-new")).thenReturn(Optional.empty());
+        when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
+        when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.of(recentPending));
+
+        assertThatThrownBy(() -> persistenceService.confirmPendingMember(
+            sampleReservation(), sampleAgreedTerms(), sampleVerified(),
+            "ci-hash-new", "phone-hash-1", new byte[] {1}, NOW, PENDING_EXPIRATION
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(UserErrorCode.DUPLICATE_IDENTITY);
+    }
+
+    @Test
+    void 동일_CI의_SUSPENDED와_WITHDRAWN_회원도_DUPLICATE_IDENTITY에_maskedLoginId를_포함한다() {
+        for (MemberStatus status : new MemberStatus[] {MemberStatus.SUSPENDED, MemberStatus.WITHDRAWN}) {
+            Member existing = Member.builder()
+                .sttsCd(status)
+                .crtDt(NOW.minus(Duration.ofDays(30)))
+                .build();
+            ReflectionTestUtils.setField(existing, "sn", 50L);
+            MemberCredential cred = MemberCredential.builder()
+                .mbrSn(50L)
+                .certTypeCd(CredentialType.LOCAL)
+                .lgnId("barouser99")
+                .pswdHash("hash")
+                .build();
+
+            when(memberRepository.findByCiHash("ci-hash-1")).thenReturn(Optional.of(existing));
+            when(memberCredentialRepository.findByMbrSnAndCertTypeCd(50L, CredentialType.LOCAL))
+                .thenReturn(Optional.of(cred));
+
+            assertThatThrownBy(() -> persistenceService.confirmPendingMember(
+                sampleReservation(), sampleAgreedTerms(), sampleVerified(),
+                "ci-hash-1", "phone-hash-1", new byte[] {1}, NOW, PENDING_EXPIRATION
+            ))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> {
+                    BusinessException be = (BusinessException) ex;
+                    assertThat(be.getErrorCode()).isEqualTo(UserErrorCode.DUPLICATE_IDENTITY);
+                    assertThat(be.getDetails()).containsEntry("maskedLoginId", "ba********");
+                });
+        }
+    }
+
+    @Test
+    void 동일_CI의_7일_경과_PENDING이_DB_자동_삭제로_이미_제거된_경우_신규_가입을_진행한다() {
+        Member expiredPending = Member.builder()
+            .sttsCd(MemberStatus.PENDING)
+            .crtDt(NOW.minus(Duration.ofDays(8)))
+            .build();
+        ReflectionTestUtils.setField(expiredPending, "sn", 34L);
+
+        when(memberRepository.findByCiHash("ci-hash-1")).thenReturn(Optional.of(expiredPending));
+        when(memberRepository.expirePendingIfEligible(eq(34L), eq(NOW.minus(PENDING_EXPIRATION)), eq(NOW)))
+            .thenReturn(0);
+        when(memberRepository.findById(34L)).thenReturn(Optional.empty());
+        when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
+        when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.empty());
+        when(memberRepository.saveAndFlush(any(Member.class))).thenAnswer(inv -> {
+            Member m = inv.getArgument(0);
+            ReflectionTestUtils.setField(m, "sn", 104L);
+            return m;
+        });
+
+        ConfirmedSignup result = persistenceService.confirmPendingMember(
+            sampleReservation(), sampleAgreedTerms(), sampleVerified(),
+            "ci-hash-1", "phone-hash-1", new byte[] {1}, NOW, PENDING_EXPIRATION
+        );
+
+        assertThat(result.memberSn()).isEqualTo(104L);
+        assertThat(result.resumeLoginId()).isNull();
     }
 
     private static SignupReservation sampleReservation() {

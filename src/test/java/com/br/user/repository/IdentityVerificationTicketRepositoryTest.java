@@ -139,4 +139,37 @@ class IdentityVerificationTicketRepositoryTest {
 
         assertThat(repository.consumeSignupTicket("signup-1", "iv_s001")).isTrue();
     }
+
+    @Test
+    @DisplayName("완료 처리 락 획득 시 예약·티켓 재검증 결과(ACQUIRED/EXPIRED/TICKET_INVALID/LOCKED)를 반환한다")
+    void 완료_처리_락_획득_및_해제() {
+        List<String> keys = List.of(
+            "{signup}:req:signup-1",
+            "{signup}:identity:active:signup-1",
+            "{signup}:identity:lock:signup-1"
+        );
+        when(stringRedisTemplate.execute(
+            eq(IdentityVerificationTicketRepository.ACQUIRE_SIGNUP_COMPLETION_LOCK_SCRIPT),
+            eq(keys),
+            eq("iv_s001"),
+            eq("lock-1"),
+            eq("30000")
+        )).thenReturn("ACQUIRED", "LOCKED", "EXPIRED", "TICKET_INVALID");
+
+        assertThat(repository.acquireSignupCompletionLock("signup-1", "iv_s001", "lock-1", Duration.ofSeconds(30)))
+            .isEqualTo(IdentityVerificationTicketRepository.SignupCompletionLockResult.ACQUIRED);
+        assertThat(repository.acquireSignupCompletionLock("signup-1", "iv_s001", "lock-1", Duration.ofSeconds(30)))
+            .isEqualTo(IdentityVerificationTicketRepository.SignupCompletionLockResult.LOCKED);
+        assertThat(repository.acquireSignupCompletionLock("signup-1", "iv_s001", "lock-1", Duration.ofSeconds(30)))
+            .isEqualTo(IdentityVerificationTicketRepository.SignupCompletionLockResult.EXPIRED);
+        assertThat(repository.acquireSignupCompletionLock("signup-1", "iv_s001", "lock-1", Duration.ofSeconds(30)))
+            .isEqualTo(IdentityVerificationTicketRepository.SignupCompletionLockResult.TICKET_INVALID);
+
+        repository.releaseSignupCompletionLock("signup-1", "lock-1");
+        verify(stringRedisTemplate).execute(
+            eq(IdentityVerificationTicketRepository.RELEASE_SIGNUP_COMPLETION_LOCK_SCRIPT),
+            eq(List.of("{signup}:identity:lock:signup-1")),
+            eq("lock-1")
+        );
+    }
 }

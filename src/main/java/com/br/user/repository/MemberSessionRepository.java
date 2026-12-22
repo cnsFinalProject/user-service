@@ -1,6 +1,6 @@
 package com.br.user.repository;
 
-import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -20,14 +20,14 @@ public class MemberSessionRepository {
     private static final String SESSION_KEY_PREFIX = "session:";
 
     /**
-     * 세션 해시 필드 저장(HSET)과 만료 시각 설정(PEXPIRE)을 단일 Lua로 원자 처리한다.
+     * 세션 해시 필드 저장(HSET)과 절대 만료 시각 설정(PEXPIREAT)을 단일 Lua로 원자 처리한다.
      * KEYS: [1] session:{memberSn}
-     * ARGV: [1] sid, [2] refreshTokenHash, [3] tokenType, [4] ttlMillis
+     * ARGV: [1] sid, [2] refreshTokenHash, [3] tokenType, [4] expiresAtEpochMillis
      */
     static final DefaultRedisScript<Long> SAVE_SESSION_SCRIPT = new DefaultRedisScript<>(
         """
         redis.call('hset', KEYS[1], 'sid', ARGV[1], 'refreshTokenHash', ARGV[2], 'tokenType', ARGV[3])
-        redis.call('pexpire', KEYS[1], tonumber(ARGV[4]))
+        redis.call('pexpireat', KEYS[1], tonumber(ARGV[4]))
         return 1
         """,
         Long.class
@@ -40,10 +40,11 @@ public class MemberSessionRepository {
         String sessionId,
         String refreshTokenHash,
         String tokenType,
-        Duration ttl
+        Instant expiresAt,
+        Instant now
     ) {
-        if (ttl == null || ttl.toMillis() <= 0) {
-            throw new IllegalArgumentException("세션 TTL은 0보다 커야 합니다.");
+        if (expiresAt == null || now == null || !expiresAt.isAfter(now)) {
+            throw new IllegalArgumentException("세션 만료 시각은 현재 시각 이후여야 합니다.");
         }
         stringRedisTemplate.execute(
             SAVE_SESSION_SCRIPT,
@@ -51,7 +52,7 @@ public class MemberSessionRepository {
             sessionId,
             refreshTokenHash,
             tokenType,
-            String.valueOf(ttl.toMillis())
+            String.valueOf(expiresAt.toEpochMilli())
         );
     }
 }

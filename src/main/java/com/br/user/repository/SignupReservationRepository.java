@@ -36,6 +36,12 @@ public class SignupReservationRepository {
     private static final String TERMS_KEY_PREFIX = "{signup}:terms:";
 
     /**
+     * 가입 완료 응답 유실 복구용 단기 키: {signup}:completed:{signupId} -> JSON({identityVerificationId, memberSn, resumeLoginId}).
+     * 개인정보 원문과 토큰 평문은 저장하지 않는다.
+     */
+    private static final String COMPLETED_KEY_PREFIX = "{signup}:completed:";
+
+    /**
      * 아이디 점유(SET NX PX)와 가입 요청 상세 저장(SET PX)을 한 번에 원자적으로 실행하는 Lua 스크립트.
      * 둘 다 성공하면 1, 이미 다른 요청이 아이디를 선점 중이면 0을 반환한다.
      */
@@ -186,6 +192,29 @@ public class SignupReservationRepository {
     }
 
     /**
+     * 가입 완료 응답 유실 시 동일 가입 요청의 '다시 확인하기' 재시도를 복구하기 위한 최소 식별 정보를 단기 보관한다.
+     */
+    public void saveCompletedSignup(String signupId, CompletedSignupRecord record, Duration ttl) {
+        if (ttl == null || ttl.toMillis() <= 0) {
+            return;
+        }
+        stringRedisTemplate.opsForValue().set(
+            COMPLETED_KEY_PREFIX + signupId,
+            jsonMapper.writeValueAsString(record),
+            ttl
+        );
+    }
+
+    /** 가입 완료 응답 복구 기록({signup}:completed:{signupId})을 조회한다. */
+    public Optional<CompletedSignupRecord> findCompletedSignup(String signupId) {
+        String raw = stringRedisTemplate.opsForValue().get(COMPLETED_KEY_PREFIX + signupId);
+        if (raw == null || raw.isBlank()) {
+            return Optional.empty();
+        }
+        return Optional.of(jsonMapper.readValue(raw, CompletedSignupRecord.class));
+    }
+
+    /**
      * 가입 요청 상세·약관 동의 키를 삭제하고, 아이디 점유 키는 현재 signupId 소유일 때만 안전하게 해제한다.
      */
     public void releaseReservation(String signupId, String loginId) {
@@ -213,6 +242,14 @@ public class SignupReservationRepository {
     public record AgreedTermsRecord(
         Instant agreedAt,
         Map<TermsCode, String> agreedTerms
+    ) {
+    }
+
+    /** 외부 서비스로 노출하는 가입 완료 응답 복구 기록 (개인정보·토큰 평문 미포함) */
+    public record CompletedSignupRecord(
+        String identityVerificationId,
+        Long memberSn,
+        String resumeLoginId
     ) {
     }
 

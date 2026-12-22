@@ -13,15 +13,19 @@ import com.br.user.dto.TermsAgreementResponse;
 import com.br.user.dto.TermsListResponse;
 import com.br.user.dto.TokenPair;
 import com.br.user.entity.IdentityVerificationPurpose;
+import com.br.user.entity.Member;
 import com.br.user.entity.MemberCredential;
+import com.br.user.entity.MemberStatus;
 import com.br.user.entity.TermsCode;
 import com.br.user.repository.IdentityVerificationTicket;
 import com.br.user.repository.IdentityVerificationTicketRepository;
+import com.br.user.repository.IdentityVerificationTicketRepository.SignupCompletionLockResult;
 import com.br.user.repository.MemberCredentialRepository;
 import com.br.user.repository.MemberRepository;
 import com.br.user.repository.MemberSessionRepository;
 import com.br.user.repository.SignupReservationRepository;
 import com.br.user.repository.SignupReservationRepository.AgreedTermsRecord;
+import com.br.user.repository.SignupReservationRepository.CompletedSignupRecord;
 import com.br.user.repository.SignupReservationRepository.SignupReservation;
 import com.br.user.service.SignupPersistenceService.ConfirmedSignup;
 import java.nio.charset.StandardCharsets;
@@ -52,6 +56,15 @@ public class SignupService {
 
     /** ONBOARDING Access Token 유효 기한: 15분 */
     private static final Duration ONBOARDING_ACCESS_TTL = Duration.ofMinutes(15);
+
+    /** JWT exp(초 단위)로 유효한 토큰을 발급하기 위한 최소 잔여 유효 시간 */
+    private static final Duration MIN_VALID_TOKEN_TTL = Duration.ofSeconds(1);
+
+    /** 동일 가입 요청의 동시 완료 처리 직렬화 락 TTL */
+    private static final Duration COMPLETION_LOCK_TTL = Duration.ofSeconds(30);
+
+    /** 가입 완료 응답 유실 시 '다시 확인하기' 복구 캐시 최대 보관 시간 */
+    private static final Duration COMPLETED_RECOVERY_MAX_TTL = Duration.ofMinutes(10);
 
     /** 성년 판정 기준 연령 및 시간대(KST) */
     private static final int ADULT_AGE_YEARS = 19;
@@ -185,17 +198,26 @@ public class SignupService {
      * API-USR-05 / F-USR-05 가입 본인인증 완료 검증 및 PENDING 회원 확정.
      *
      * <p>실행 순서:
-     * 1) X-Signup-Id, 가입 예약(410 SIGNUP_EXPIRED), 약관 동의(422 TERMS_REQUIRED), 티켓 일치(422 IDENTITY_NOT_VERIFIED) 검증
-     * 2) DB 트랜잭션 밖에서 포트원 V2 단건 재조회(503 UPSTREAM_UNAVAILABLE 시 예약·티켓 유지)
-     * 3) KST 기준 만 19세 미만 검사(422 UNDERAGE 시 예약·아이디 점유·티켓 즉시 해제)
-     * 4) 단일 DB 트랜잭션으로 CI 중복 판정 및 4개 테이블 저장(PENDING 확정 또는 기존 PENDING 재개)
-     * 5) ONBOARDING TokenPair(sid 포함) 발급 및 Valkey session:{memberSn} 저장 후 가입 예약·티켓 1회 소비
+     * 1) 가입 완료 응답 유실 복구 캐시({signup}:completed:{signupId}) 확인 — 일치 시 유효 PENDING 재검증 후 200 복구
+     * 2) X-Signup-Id, 가입 예약(410 SIGNUP_EXPIRED), 약관 동의(422 TERMS_REQUIRED), 티켓 일치(422 IDENTITY_NOT_VERIFIED) 사전 검증
+     * 3) DB 트랜잭션 밖에서 포트원 V2 단건 재조회(503 UPSTREAM_UNAVAILABLE 시 예약·티켓 유지)
+     * 4) 포트원 조회 직후 단일 Lua로 예약·티켓 재검증 및 완료 처리 락 원자 획득(경합 시 503 재시도 유도)
+     * 5) KST 기준 만 19세 미만 검사(422 UNDERAGE 시 예약·아이디 점유·티켓 즉시 해제)
+     * 6) 단일 DB 트랜잭션으로 CI·아이디·전화번호 중복 판정 및 4개 테이블 저장(PENDING 확정 또는 기존 PENDING 재개)
+     * 7) 고정 PENDING 절대 만료 시각 기준으로 ONBOARDING TokenPair 발급 및 Valkey session:{memberSn} 저장 후
+     *    단기 복구 캐시 저장 → 가입 예약·티켓 1회 소비
      */
     public SignupIdentityResponse completeIdentityVerification(String signupId, SignupIdentityRequest request) {
         String validSignupId = validateSignupId(signupId);
         String requestedVerificationId = request.identityVerificationId().strip();
 
-        // 1단계: 가입 예약 · 약관 동의 · 발급 티켓 일치 확인 (소비 전 조회만 수행)
+        // 0단계: 이전 완료 응답 유실 후 동일 가입 요청으로 '다시 확인하기' 재시도 시 복구
+        Optional<CompletedSignupRecord> completed = signupReservationRepository.findCompletedSignup(validSignupId);
+        if (completed.isPresent()) {
+            return recoverCompletedSignup(completed.get(), requestedVerificationId);
+        }
+
+        // 1단계: 가입 예약 · 약관 동의 · 발급 티켓 일치 사전 확인 (소비 전 조회만 수행)
         SignupReservation reservation = signupReservationRepository.findReservation(validSignupId)
             .orElseThrow(() -> new BusinessException(UserErrorCode.SIGNUP_EXPIRED));
         AgreedTermsRecord agreedTerms = signupReservationRepository.findTermsAgreement(validSignupId)
@@ -209,91 +231,220 @@ public class SignupService {
             throw new BusinessException(UserErrorCode.IDENTITY_NOT_VERIFIED);
         }
 
-        // 2단계: 외부 포트원 V2 조회 (DB 트랜잭션 밖 — 503 시 예약·티켓 유지)
+        // 2단계: 외부 포트원 V2 조회 (DB 트랜잭션·락 밖 — 503 시 예약·티켓 유지)
         VerifiedIdentity verified = identityVerificationService.verifyForSignup(requestedVerificationId);
 
-        // 3단계: 성년(만 19세 이상, KST 기준) 검사 — 미만 시 가입 요청·임시 아이디 예약·티켓 종료
-        Instant now = Instant.now(clock);
-        if (!isAdult(verified.birthDate(), now)) {
-            identityVerificationTicketRepository.consumeSignupTicket(validSignupId, requestedVerificationId);
-            signupReservationRepository.releaseReservation(validSignupId, reservation.loginId());
-            throw new BusinessException(UserErrorCode.UNDERAGE);
+        // 3단계: 포트원 조회 직후 예약·티켓 유효성 재검증 + 완료 처리 원자 락 획득
+        String lockToken = UUID.randomUUID().toString();
+        SignupCompletionLockResult lockResult = identityVerificationTicketRepository.acquireSignupCompletionLock(
+            validSignupId,
+            requestedVerificationId,
+            lockToken,
+            COMPLETION_LOCK_TTL
+        );
+        if (lockResult == SignupCompletionLockResult.EXPIRED) {
+            throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
+        }
+        if (lockResult == SignupCompletionLockResult.TICKET_INVALID) {
+            throw new BusinessException(UserErrorCode.IDENTITY_NOT_VERIFIED);
+        }
+        if (lockResult == SignupCompletionLockResult.LOCKED) {
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
 
-        // 4단계: 개인정보 해시·암호화 및 단일 DB 트랜잭션 확정
-        String ciHash = piiCryptoService.hashCi(verified.ci());
-        String phoneHash = piiCryptoService.hashPhone(verified.phoneNumber());
-        byte[] phoneEnc = piiCryptoService.encryptPhone(verified.phoneNumber());
-
-        ConfirmedSignup confirmed;
         try {
-            confirmed = signupPersistenceService.confirmPendingMember(
+            // 4단계: 성년(만 19세 이상, KST 기준) 검사 — 미만 시 가입 요청·임시 아이디 예약·티켓 종료
+            Instant now = Instant.now(clock);
+            if (!isAdult(verified.birthDate(), now)) {
+                identityVerificationTicketRepository.consumeSignupTicket(validSignupId, requestedVerificationId);
+                signupReservationRepository.releaseReservation(validSignupId, reservation.loginId());
+                throw new BusinessException(UserErrorCode.UNDERAGE);
+            }
+
+            // 5단계: 개인정보 해시·암호화 및 단일 DB 트랜잭션 확정 (충돌 재판정 예외도 동일하게 정리)
+            String ciHash = piiCryptoService.hashCi(verified.ci());
+            String phoneHash = piiCryptoService.hashPhone(verified.phoneNumber());
+            byte[] phoneEnc = piiCryptoService.encryptPhone(verified.phoneNumber());
+
+            ConfirmedSignup confirmed = confirmWithConflictResolution(
+                validSignupId,
+                requestedVerificationId,
                 reservation,
                 agreedTerms,
                 verified,
                 ciHash,
                 phoneHash,
                 phoneEnc,
-                now,
-                PENDING_EXPIRATION
+                now
             );
-        } catch (DataIntegrityViolationException e) {
-            confirmed = signupPersistenceService.resolveConflictAfterIntegrityViolation(
-                ciHash,
-                reservation.loginId(),
-                now,
-                PENDING_EXPIRATION
+
+            // 6단계: 발급 직전 시각 기준 절대 PENDING 만료 시각(memberCreatedAt + 7일) 검증
+            // 기한이 이미 지났거나 유효한 JWT(1초 이상)를 발급할 수 없으면 1회 재판정(만료 처리 후 신규 진행)
+            Instant issueNow = Instant.now(clock);
+            Instant pendingExpiresAt = confirmed.memberCreatedAt().plus(PENDING_EXPIRATION);
+            if (Duration.between(issueNow, pendingExpiresAt).compareTo(MIN_VALID_TOKEN_TTL) < 0) {
+                Instant expirationReferenceNow = pendingExpiresAt.isAfter(issueNow) ? pendingExpiresAt : issueNow;
+                confirmed = confirmWithConflictResolution(
+                    validSignupId,
+                    requestedVerificationId,
+                    reservation,
+                    agreedTerms,
+                    verified,
+                    ciHash,
+                    phoneHash,
+                    phoneEnc,
+                    expirationReferenceNow
+                );
+                issueNow = Instant.now(clock);
+                pendingExpiresAt = confirmed.memberCreatedAt().plus(PENDING_EXPIRATION);
+                if (Duration.between(issueNow, pendingExpiresAt).compareTo(MIN_VALID_TOKEN_TTL) < 0) {
+                    throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
+                }
+            }
+
+            // 7단계: DB 커밋 후 ONBOARDING 세션 저장 → 단기 복구 키 저장 → 가입 예약·티켓 정리
+            TokenPair onboardingTokens = issueAndSaveOnboardingSession(
+                confirmed.memberSn(),
+                issueNow,
+                pendingExpiresAt
             );
+
+            Duration recoveryTtl = computeRecoveryTtl(reservation.expiresAt(), issueNow);
+            if (recoveryTtl.toMillis() > 0) {
+                signupReservationRepository.saveCompletedSignup(
+                    validSignupId,
+                    new CompletedSignupRecord(requestedVerificationId, confirmed.memberSn(), confirmed.resumeLoginId()),
+                    recoveryTtl
+                );
+            }
+
+            identityVerificationTicketRepository.consumeSignupTicket(validSignupId, requestedVerificationId);
+            signupReservationRepository.releaseReservation(validSignupId, reservation.loginId());
+
+            return new SignupIdentityResponse(
+                "PENDING",
+                "ACCOUNT",
+                verified.name().strip(),
+                PersonalInfoMasker.maskBirthDate(verified.birthDate()),
+                PersonalInfoMasker.maskPhone(verified.phoneNumber()),
+                onboardingTokens,
+                confirmed.resumeLoginId()
+            );
+        } finally {
+            identityVerificationTicketRepository.releaseSignupCompletionLock(validSignupId, lockToken);
+        }
+    }
+
+    private ConfirmedSignup confirmWithConflictResolution(
+        String signupId,
+        String requestedVerificationId,
+        SignupReservation reservation,
+        AgreedTermsRecord agreedTerms,
+        VerifiedIdentity verified,
+        String ciHash,
+        String phoneHash,
+        byte[] phoneEnc,
+        Instant now
+    ) {
+        try {
+            try {
+                return signupPersistenceService.confirmPendingMember(
+                    reservation,
+                    agreedTerms,
+                    verified,
+                    ciHash,
+                    phoneHash,
+                    phoneEnc,
+                    now,
+                    PENDING_EXPIRATION
+                );
+            } catch (DataIntegrityViolationException e) {
+                return signupPersistenceService.resolveConflictAfterIntegrityViolation(
+                    ciHash,
+                    phoneHash,
+                    reservation.loginId(),
+                    now,
+                    PENDING_EXPIRATION
+                );
+            }
         } catch (BusinessException e) {
             if (e.getErrorCode() == UserErrorCode.DUPLICATE_IDENTITY) {
-                identityVerificationTicketRepository.consumeSignupTicket(validSignupId, requestedVerificationId);
-                signupReservationRepository.releaseReservation(validSignupId, reservation.loginId());
+                identityVerificationTicketRepository.consumeSignupTicket(signupId, requestedVerificationId);
+                signupReservationRepository.releaseReservation(signupId, reservation.loginId());
             }
             throw e;
         }
+    }
 
-        // 5단계: DB 커밋 후 ONBOARDING 세션 먼저 저장 → 그 다음 가입 예약·티켓 정리
-        Duration remainingPendingTtl = computeRemainingPendingTtl(confirmed.memberCreatedAt(), now);
-        Duration accessTtl = remainingPendingTtl.compareTo(ONBOARDING_ACCESS_TTL) < 0
-            ? remainingPendingTtl
-            : ONBOARDING_ACCESS_TTL;
-        String sessionId = UUID.randomUUID().toString();
-        TokenPair onboardingTokens = jwtTokenIssuer.issueOnboardingTokens(
-            confirmed.memberSn(),
-            sessionId,
-            accessTtl,
-            remainingPendingTtl
-        );
-        memberSessionRepository.saveSession(
-            confirmed.memberSn(),
-            sessionId,
-            jwtTokenIssuer.hashRefreshToken(onboardingTokens.refreshToken()),
-            "ONBOARDING",
-            remainingPendingTtl
-        );
+    private SignupIdentityResponse recoverCompletedSignup(
+        CompletedSignupRecord completed,
+        String requestedVerificationId
+    ) {
+        if (!completed.identityVerificationId().equals(requestedVerificationId)) {
+            throw new BusinessException(UserErrorCode.IDENTITY_NOT_VERIFIED);
+        }
+        Member member = memberRepository.findById(completed.memberSn())
+            .orElseThrow(() -> new BusinessException(UserErrorCode.SIGNUP_EXPIRED));
+        Instant issueNow = Instant.now(clock);
+        Instant pendingExpiresAt = member.getCrtDt().plus(PENDING_EXPIRATION);
+        if (member.getSttsCd() != MemberStatus.PENDING
+            || Duration.between(issueNow, pendingExpiresAt).compareTo(MIN_VALID_TOKEN_TTL) < 0) {
+            throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
+        }
 
-        identityVerificationTicketRepository.consumeSignupTicket(validSignupId, requestedVerificationId);
-        signupReservationRepository.releaseReservation(validSignupId, reservation.loginId());
+        String decryptedPhone = piiCryptoService.decryptPhone(member.getTelnoEnc());
+        TokenPair onboardingTokens = issueAndSaveOnboardingSession(member.getSn(), issueNow, pendingExpiresAt);
 
         return new SignupIdentityResponse(
             "PENDING",
             "ACCOUNT",
-            verified.name().strip(),
-            PersonalInfoMasker.maskBirthDate(verified.birthDate()),
-            PersonalInfoMasker.maskPhone(verified.phoneNumber()),
+            member.getRlnm(),
+            PersonalInfoMasker.maskBirthDate(member.getBrdt()),
+            PersonalInfoMasker.maskPhone(decryptedPhone),
             onboardingTokens,
-            confirmed.resumeLoginId()
+            completed.resumeLoginId()
         );
+    }
+
+    private TokenPair issueAndSaveOnboardingSession(
+        Long memberSn,
+        Instant issueNow,
+        Instant pendingExpiresAt
+    ) {
+        Instant maxAccessExpiresAt = issueNow.plus(ONBOARDING_ACCESS_TTL);
+        Instant accessExpiresAt = pendingExpiresAt.isBefore(maxAccessExpiresAt)
+            ? pendingExpiresAt
+            : maxAccessExpiresAt;
+        String sessionId = UUID.randomUUID().toString();
+        TokenPair onboardingTokens = jwtTokenIssuer.issueOnboardingTokens(
+            memberSn,
+            sessionId,
+            issueNow,
+            accessExpiresAt,
+            pendingExpiresAt
+        );
+        memberSessionRepository.saveSession(
+            memberSn,
+            sessionId,
+            jwtTokenIssuer.hashRefreshToken(onboardingTokens.refreshToken()),
+            "ONBOARDING",
+            pendingExpiresAt,
+            issueNow
+        );
+        return onboardingTokens;
+    }
+
+    private static Duration computeRecoveryTtl(Instant reservationExpiresAt, Instant now) {
+        Duration remaining = Duration.between(now, reservationExpiresAt);
+        if (remaining.isZero() || remaining.isNegative()) {
+            return Duration.ZERO;
+        }
+        return remaining.compareTo(COMPLETED_RECOVERY_MAX_TTL) < 0 ? remaining : COMPLETED_RECOVERY_MAX_TTL;
     }
 
     private static boolean isAdult(LocalDate birthDate, Instant now) {
         LocalDate todayKst = now.atZone(KOREA_ZONE).toLocalDate();
         return !birthDate.plusYears(ADULT_AGE_YEARS).isAfter(todayKst);
-    }
-
-    private static Duration computeRemainingPendingTtl(Instant memberCreatedAt, Instant now) {
-        Duration remaining = Duration.between(now, memberCreatedAt.plus(PENDING_EXPIRATION));
-        return remaining.toSeconds() > 0 ? remaining : Duration.ofMinutes(1);
     }
 
     /** 비밀번호 형식 정책과 BCrypt 72바이트 상한(UTF-8 기준)을 함께 검사한다. */

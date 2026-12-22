@@ -46,22 +46,26 @@ class JwtTokenIssuerTest {
         RSAPrivateKey privateKey = (RSAPrivateKey) generator.generateKeyPair().getPrivate();
 
         Instant now = Instant.parse("2026-12-19T05:00:00Z");
+        Instant accessExpiresAt = now.plus(Duration.ofMinutes(15));
+        Instant refreshExpiresAt = now.plus(Duration.ofDays(7));
         JwtTokenIssuer issuer = new JwtTokenIssuer(privateKey, Clock.fixed(now, ZoneOffset.UTC));
 
         TokenPair pair = issuer.issueOnboardingTokens(
             42L,
             "sid-uuid-001",
-            Duration.ofMinutes(15),
-            Duration.ofDays(7)
+            now,
+            accessExpiresAt,
+            refreshExpiresAt
         );
 
-        assertThat(pair.accessTokenExpiresAt()).isEqualTo(now.plus(Duration.ofMinutes(15)));
-        assertThat(pair.refreshTokenExpiresAt()).isEqualTo(now.plus(Duration.ofDays(7)));
+        assertThat(pair.accessTokenExpiresAt()).isEqualTo(accessExpiresAt);
+        assertThat(pair.refreshTokenExpiresAt()).isEqualTo(refreshExpiresAt);
         assertThat(pair.refreshToken()).isNotBlank();
 
         SignedJWT jwt = SignedJWT.parse(pair.accessToken());
         assertThat(jwt.getJWTClaimsSet().getSubject()).isEqualTo("42");
         assertThat(jwt.getJWTClaimsSet().getStringClaim("typ")).isEqualTo("ONBOARDING");
         assertThat(jwt.getJWTClaimsSet().getStringClaim("sid")).isEqualTo("sid-uuid-001");
+        assertThat(jwt.getJWTClaimsSet().getExpirationTime().toInstant()).isEqualTo(accessExpiresAt);
     }
 }

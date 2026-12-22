@@ -12,6 +12,8 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
 
     Optional<Member> findByCiHash(String ciHash);
 
+    Optional<Member> findByTelnoHash(String telnoHash);
+
     /**
      * 7일 기한이 지난 PENDING 회원을 조건부로 EXPIRED로 전환하고 CI·휴대폰 해시 점유를 해제한다.
      * 동시 활성화(ACTIVE)와의 경쟁을 막기 위해 stts_cd = 'PENDING' AND crt_dt <= :cutoff 조건을 강제한다.
