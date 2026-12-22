@@ -24,3 +24,8 @@ portone:
   store-id: ${PORTONE_STORE_ID:}
   connect-timeout: 2s
   read-timeout: 7s
+
+user:
+  trade:
+    # dev/prod 기본값은 false(503 안전 가드). 로컬에서는 application-local.yaml에서 true, 실연동 시험 시 USER_TRADE_MOCK=false로 전환
+    mock: ${USER_TRADE_MOCK:false}
