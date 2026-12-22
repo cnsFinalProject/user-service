@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -31,9 +32,10 @@ import org.springframework.stereotype.Service;
  *    오픈뱅킹 약관 2종(422 CONSENT_REQUIRED / TERMS_VERSION_MISMATCH),
  *    계좌 후보·본인 명의(422 ACCOUNT_NOT_CANDIDATE / ACCOUNT_OWNER_MISMATCH) 검증
  * 3) 트랜잭션 밖에서 PIN BCrypt 해시 · 계좌 암호화/해시 · 신규 USER 토큰 사전 서명
- * 4) 단일 DB 트랜잭션으로 조건부 ACTIVE 전환 + 대표계좌 1건 + 약관 동의 2건 커밋
+ * 4) 회원 생애주기 분산 락 획득 후 [ONBOARDING 세션 재확인 → 락 소유권 확인 → 단일 DB 트랜잭션 ACTIVE 확정]
  * 5) Valkey Lua CAS로 기존 ONBOARDING sid 일치 시에만 USER 세션 원자 승격 (불일치 401, 장애 503)
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class SignupCompleteService {
@@ -46,6 +48,9 @@ public class SignupCompleteService {
 
     /** 정식 USER Refresh Token 유효 기한: 14일 */
     private static final Duration USER_REFRESH_TTL = Duration.ofDays(14);
+
+    /** 동일 회원 ONBOARDING 재발급(API-USR-05)과 가입 완료(API-USR-08) 직렬화 락 TTL */
+    private static final Duration MEMBER_LIFECYCLE_LOCK_TTL = Duration.ofSeconds(15);
 
     private final MemberRepository memberRepository;
     private final MemberSessionRepository memberSessionRepository;
@@ -107,38 +112,77 @@ public class SignupCompleteService {
         );
         String newRefreshTokenHash = jwtTokenIssuer.hashRefreshToken(userTokens.refreshToken());
 
-        // 4단계: 단일 DB 트랜잭션으로 ACTIVE 전환 + 대표계좌 1건 + 오픈뱅킹 약관 동의 2건 저장
-        persistenceService.activateMemberWithPrimaryAccount(
-            memberSn,
-            pinHash,
-            resolvedAccount,
-            accountNumberEnc,
-            accountNumberHash,
-            validatedConsents,
-            issueNow,
-            PENDING_EXPIRATION
-        );
-
-        // 5단계: DB 커밋 후 별도 경계에서 Valkey Lua CAS로 ONBOARDING → USER 세션 원자 승격
-        final boolean promoted;
+        // 4단계: 회원 생애주기 분산 락 안에서 [세션 재확인 → 락 소유권 확인 → 단일 DB 트랜잭션 확정 → USER 승격] 직렬화
+        String memberLockToken = UUID.randomUUID().toString();
+        final boolean lockAcquired;
         try {
-            promoted = memberSessionRepository.promoteOnboardingToUser(
+            lockAcquired = memberSessionRepository.acquireMemberLifecycleLock(
                 memberSn,
-                currentOnboardingSid,
-                newUserSid,
-                newRefreshTokenHash,
-                userTokens.refreshTokenExpiresAt(),
-                issueNow
+                memberLockToken,
+                MEMBER_LIFECYCLE_LOCK_TTL
             );
         } catch (DataAccessException e) {
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
-
-        if (!promoted) {
-            throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+        if (!lockAcquired) {
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
 
-        return new CompleteSignupResponse("ACTIVE", userTokens);
+        try {
+            try {
+                if (!memberSessionRepository.isOnboardingSessionActive(memberSn, currentOnboardingSid)) {
+                    throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+                }
+                if (!memberSessionRepository.isMemberLifecycleLockHeldBy(memberSn, memberLockToken)) {
+                    throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+                }
+            } catch (DataAccessException e) {
+                throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+            }
+
+            Instant commitNow = Instant.now(clock);
+            persistenceService.activateMemberWithPrimaryAccount(
+                memberSn,
+                pinHash,
+                resolvedAccount,
+                accountNumberEnc,
+                accountNumberHash,
+                validatedConsents,
+                commitNow,
+                PENDING_EXPIRATION
+            );
+
+            // 5단계: DB 커밋 후 별도 경계에서 Valkey Lua CAS로 ONBOARDING → USER 세션 원자 승격
+            final boolean promoted;
+            try {
+                promoted = memberSessionRepository.promoteOnboardingToUser(
+                    memberSn,
+                    currentOnboardingSid,
+                    newUserSid,
+                    newRefreshTokenHash,
+                    userTokens.refreshTokenExpiresAt(),
+                    commitNow
+                );
+            } catch (DataAccessException e) {
+                throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+            }
+
+            if (!promoted) {
+                throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+            }
+
+            return new CompleteSignupResponse("ACTIVE", userTokens);
+        } finally {
+            releaseMemberLifecycleLockSafely(memberSn, memberLockToken);
+        }
+    }
+
+    private void releaseMemberLifecycleLockSafely(Long memberSn, String lockToken) {
+        try {
+            memberSessionRepository.releaseMemberLifecycleLock(memberSn, lockToken);
+        } catch (DataAccessException e) {
+            log.warn("회원 생애주기 락 해제 중 Valkey 오류 발생 (TTL 만료로 자동 해제 예정): memberSn={}", memberSn, e);
+        }
     }
 
     private static void validatePendingMember(Member member, Instant now) {

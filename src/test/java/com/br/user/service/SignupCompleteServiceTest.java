@@ -88,6 +88,9 @@ class SignupCompleteServiceTest {
         TokenPair userPair = new TokenPair("user.jwt", FIXED_NOW.plus(Duration.ofMinutes(15)), "user.rt", FIXED_NOW.plus(Duration.ofDays(14)));
 
         when(memberSessionRepository.isOnboardingSessionActive(10L, "sid-onb")).thenReturn(true);
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(10L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(true);
+        when(memberSessionRepository.isMemberLifecycleLockHeldBy(eq(10L), anyString())).thenReturn(true);
         when(memberRepository.findById(10L)).thenReturn(Optional.of(pending));
         when(tradeAccountClient.resolveAccountForPrimary(10L, "acct_ref_mock_901_001"))
             .thenReturn(Optional.of(sampleAccount("홍길동")));
@@ -107,6 +110,7 @@ class SignupCompleteServiceTest {
         verify(persistenceService).activateMemberWithPrimaryAccount(
             eq(10L), eq("$2a$10$pinHash"), any(), any(), eq("acct-hash"), any(), eq(FIXED_NOW), eq(Duration.ofDays(7))
         );
+        verify(memberSessionRepository).releaseMemberLifecycleLock(eq(10L), anyString());
     }
 
     @Test
@@ -196,6 +200,9 @@ class SignupCompleteServiceTest {
         TokenPair userPair = new TokenPair("user.jwt", FIXED_NOW.plus(Duration.ofMinutes(15)), "user.rt", FIXED_NOW.plus(Duration.ofDays(14)));
 
         when(memberSessionRepository.isOnboardingSessionActive(10L, "sid-onb")).thenReturn(true);
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(10L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(true);
+        when(memberSessionRepository.isMemberLifecycleLockHeldBy(eq(10L), anyString())).thenReturn(true);
         when(memberRepository.findById(10L)).thenReturn(Optional.of(pending));
         when(tradeAccountClient.resolveAccountForPrimary(10L, "acct_ref_mock_901_001"))
             .thenReturn(Optional.of(sampleAccount("홍길동")));
@@ -211,6 +218,7 @@ class SignupCompleteServiceTest {
             .isInstanceOf(BusinessException.class)
             .extracting("errorCode")
             .isEqualTo(CommonErrorCode.UNAUTHENTICATED);
+        verify(memberSessionRepository).releaseMemberLifecycleLock(eq(10L), anyString());
     }
 
     @Test
@@ -219,6 +227,9 @@ class SignupCompleteServiceTest {
         TokenPair userPair = new TokenPair("user.jwt", FIXED_NOW.plus(Duration.ofMinutes(15)), "user.rt", FIXED_NOW.plus(Duration.ofDays(14)));
 
         when(memberSessionRepository.isOnboardingSessionActive(10L, "sid-onb")).thenReturn(true);
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(10L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(true);
+        when(memberSessionRepository.isMemberLifecycleLockHeldBy(eq(10L), anyString())).thenReturn(true);
         when(memberRepository.findById(10L)).thenReturn(Optional.of(pending));
         when(tradeAccountClient.resolveAccountForPrimary(10L, "acct_ref_mock_901_001"))
             .thenReturn(Optional.of(sampleAccount("홍길동")));
@@ -234,6 +245,87 @@ class SignupCompleteServiceTest {
             .isInstanceOf(BusinessException.class)
             .extracting("errorCode")
             .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+        verify(memberSessionRepository).releaseMemberLifecycleLock(eq(10L), anyString());
+    }
+
+    @Test
+    void 사전_검증_통과_후_다른_기기가_세션을_교체했으면_DB를_커밋하지_않고_401을_던진다() {
+        Member pending = pendingMember(10L, "홍길동", LocalDate.of(1997, 4, 12), FIXED_NOW.minus(Duration.ofDays(1)));
+        TokenPair userPair = new TokenPair("user.jwt", FIXED_NOW.plus(Duration.ofMinutes(15)), "user.rt", FIXED_NOW.plus(Duration.ofDays(14)));
+
+        // 1단계 사전 검증은 통과, 4단계 락 안 재확인 시 이미 다른 기기로 교체되어 false
+        when(memberSessionRepository.isOnboardingSessionActive(10L, "sid-onb")).thenReturn(true, false);
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(10L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(true);
+        when(memberRepository.findById(10L)).thenReturn(Optional.of(pending));
+        when(tradeAccountClient.resolveAccountForPrimary(10L, "acct_ref_mock_901_001"))
+            .thenReturn(Optional.of(sampleAccount("홍길동")));
+        when(passwordEncoder.encode("258147")).thenReturn("$2a$10$pinHash");
+        when(piiCryptoService.encryptAccountNumber("9011234567890")).thenReturn(new byte[] {1});
+        when(piiCryptoService.hashAccountNumber("9011234567890")).thenReturn("acct-hash");
+        when(jwtTokenIssuer.issueUserTokens(eq(10L), anyString(), eq(FIXED_NOW), any(), any())).thenReturn(userPair);
+        when(jwtTokenIssuer.hashRefreshToken("user.rt")).thenReturn("hashed-user-rt");
+
+        assertThatThrownBy(() -> service.completeSignup("10", "sid-onb", validRequest()))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(CommonErrorCode.UNAUTHENTICATED);
+
+        verifyNoInteractions(persistenceService);
+        verify(memberSessionRepository).releaseMemberLifecycleLock(eq(10L), anyString());
+    }
+
+    @Test
+    void 회원_생애주기_락_획득에_실패하면_DB를_커밋하지_않고_503을_던진다() {
+        Member pending = pendingMember(10L, "홍길동", LocalDate.of(1997, 4, 12), FIXED_NOW.minus(Duration.ofDays(1)));
+        TokenPair userPair = new TokenPair("user.jwt", FIXED_NOW.plus(Duration.ofMinutes(15)), "user.rt", FIXED_NOW.plus(Duration.ofDays(14)));
+
+        when(memberSessionRepository.isOnboardingSessionActive(10L, "sid-onb")).thenReturn(true);
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(10L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(false);
+        when(memberRepository.findById(10L)).thenReturn(Optional.of(pending));
+        when(tradeAccountClient.resolveAccountForPrimary(10L, "acct_ref_mock_901_001"))
+            .thenReturn(Optional.of(sampleAccount("홍길동")));
+        when(passwordEncoder.encode("258147")).thenReturn("$2a$10$pinHash");
+        when(piiCryptoService.encryptAccountNumber("9011234567890")).thenReturn(new byte[] {1});
+        when(piiCryptoService.hashAccountNumber("9011234567890")).thenReturn("acct-hash");
+        when(jwtTokenIssuer.issueUserTokens(eq(10L), anyString(), eq(FIXED_NOW), any(), any())).thenReturn(userPair);
+        when(jwtTokenIssuer.hashRefreshToken("user.rt")).thenReturn("hashed-user-rt");
+
+        assertThatThrownBy(() -> service.completeSignup("10", "sid-onb", validRequest()))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+
+        verifyNoInteractions(persistenceService);
+    }
+
+    @Test
+    void 락_해제_중_Valkey_장애가_발생해도_정상_200_응답을_보존한다() {
+        Member pending = pendingMember(10L, "홍길동", LocalDate.of(1997, 4, 12), FIXED_NOW.minus(Duration.ofDays(1)));
+        TokenPair userPair = new TokenPair("user.jwt", FIXED_NOW.plus(Duration.ofMinutes(15)), "user.rt", FIXED_NOW.plus(Duration.ofDays(14)));
+
+        when(memberSessionRepository.isOnboardingSessionActive(10L, "sid-onb")).thenReturn(true);
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(10L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(true);
+        when(memberSessionRepository.isMemberLifecycleLockHeldBy(eq(10L), anyString())).thenReturn(true);
+        when(memberRepository.findById(10L)).thenReturn(Optional.of(pending));
+        when(tradeAccountClient.resolveAccountForPrimary(10L, "acct_ref_mock_901_001"))
+            .thenReturn(Optional.of(sampleAccount("홍길동")));
+        when(passwordEncoder.encode("258147")).thenReturn("$2a$10$pinHash");
+        when(piiCryptoService.encryptAccountNumber("9011234567890")).thenReturn(new byte[] {1});
+        when(piiCryptoService.hashAccountNumber("9011234567890")).thenReturn("acct-hash");
+        when(jwtTokenIssuer.issueUserTokens(eq(10L), anyString(), eq(FIXED_NOW), any(), any())).thenReturn(userPair);
+        when(jwtTokenIssuer.hashRefreshToken("user.rt")).thenReturn("hashed-user-rt");
+        when(memberSessionRepository.promoteOnboardingToUser(eq(10L), eq("sid-onb"), anyString(), eq("hashed-user-rt"), any(), eq(FIXED_NOW)))
+            .thenReturn(true);
+        when(memberSessionRepository.releaseMemberLifecycleLock(eq(10L), anyString()))
+            .thenThrow(new QueryTimeoutException("valkey timeout on unlock"));
+
+        CompleteSignupResponse response = service.completeSignup("10", "sid-onb", validRequest());
+
+        assertThat(response.status()).isEqualTo("ACTIVE");
+        assertThat(response.tokens()).isEqualTo(userPair);
     }
 
     private static Member pendingMember(Long sn, String name, LocalDate birthDate, Instant createdAt) {

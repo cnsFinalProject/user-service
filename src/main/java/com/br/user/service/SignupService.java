@@ -12,6 +12,7 @@ import com.br.user.dto.TermsAgreementRequest;
 import com.br.user.dto.TermsAgreementResponse;
 import com.br.user.dto.TermsListResponse;
 import com.br.user.dto.TokenPair;
+import com.br.user.entity.CredentialType;
 import com.br.user.entity.IdentityVerificationPurpose;
 import com.br.user.entity.Member;
 import com.br.user.entity.MemberCredential;
@@ -39,6 +40,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -47,6 +50,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 회원가입(API-USR-01~05) 업무 규칙 및 트랜잭션 서비스.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class SignupService {
@@ -62,6 +66,9 @@ public class SignupService {
 
     /** 동일 가입 요청의 동시 완료 처리 직렬화 락 TTL */
     private static final Duration COMPLETION_LOCK_TTL = Duration.ofSeconds(30);
+
+    /** 동일 회원 ONBOARDING 재발급(API-USR-05)과 가입 완료(API-USR-08) 직렬화 락 TTL */
+    private static final Duration MEMBER_LIFECYCLE_LOCK_TTL = Duration.ofSeconds(15);
 
     /** 가입 완료 응답 유실 시 '다시 확인하기' 복구 캐시 최대 보관 시간 */
     private static final Duration COMPLETED_RECOVERY_MAX_TTL = Duration.ofMinutes(10);
@@ -301,17 +308,52 @@ public class SignupService {
                 throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
             }
 
-            // 7단계: DB 커밋 후 락 소유권 재확인 → ONBOARDING 세션 저장 → 단기 복구 키 저장 → 가입 예약·티켓 정리
-            if (!identityVerificationTicketRepository.isSignupCompletionLockHeldBy(validSignupId, lockToken)) {
+            // 7단계: 회원 생애주기 락 획득 → 가입 완료 락 재확인 → DB 최신 PENDING 재조회 → USER 비덮어쓰기 Lua로 ONBOARDING 저장
+            String memberLockToken = UUID.randomUUID().toString();
+            final boolean memberLockAcquired;
+            try {
+                memberLockAcquired = memberSessionRepository.acquireMemberLifecycleLock(
+                    confirmed.memberSn(),
+                    memberLockToken,
+                    MEMBER_LIFECYCLE_LOCK_TTL
+                );
+            } catch (DataAccessException e) {
                 throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
             }
-            TokenPair onboardingTokens = issueAndSaveOnboardingSession(
-                confirmed.memberSn(),
-                issueNow,
-                pendingExpiresAt
-            );
+            if (!memberLockAcquired) {
+                throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+            }
 
-            Duration recoveryTtl = computeRecoveryTtl(reservation.expiresAt(), issueNow);
+            final TokenPair onboardingTokens;
+            final Instant savedIssueNow;
+            try {
+                if (!identityVerificationTicketRepository.isSignupCompletionLockHeldBy(validSignupId, lockToken)) {
+                    throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+                }
+
+                Member latestMember = memberRepository.findById(confirmed.memberSn())
+                    .orElseThrow(() -> new BusinessException(UserErrorCode.SIGNUP_EXPIRED));
+                if (isAlreadyRegisteredStatus(latestMember.getSttsCd())) {
+                    cleanupSignupReservationAndTicket(validSignupId, requestedVerificationId, reservation.loginId());
+                    throw duplicateIdentityException(latestMember);
+                }
+                savedIssueNow = Instant.now(clock);
+                Instant latestPendingExpiresAt = latestMember.getCrtDt().plus(PENDING_EXPIRATION);
+                if (latestMember.getSttsCd() != MemberStatus.PENDING
+                    || Duration.between(savedIssueNow, latestPendingExpiresAt).compareTo(MIN_VALID_TOKEN_TTL) < 0) {
+                    throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
+                }
+
+                onboardingTokens = issueAndSaveOnboardingSessionIfNotUser(
+                    latestMember.getSn(),
+                    savedIssueNow,
+                    latestPendingExpiresAt
+                ).orElseThrow(() -> new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+            } finally {
+                releaseMemberLifecycleLockSafely(confirmed.memberSn(), memberLockToken);
+            }
+
+            Duration recoveryTtl = computeRecoveryTtl(reservation.expiresAt(), savedIssueNow);
             if (recoveryTtl.toMillis() > 0) {
                 signupReservationRepository.saveCompletedSignup(
                     validSignupId,
@@ -320,8 +362,7 @@ public class SignupService {
                 );
             }
 
-            identityVerificationTicketRepository.consumeSignupTicket(validSignupId, requestedVerificationId);
-            signupReservationRepository.releaseReservation(validSignupId, reservation.loginId());
+            cleanupSignupReservationAndTicket(validSignupId, requestedVerificationId, reservation.loginId());
 
             return new SignupIdentityResponse(
                 "PENDING",
@@ -333,7 +374,7 @@ public class SignupService {
                 confirmed.resumeLoginId()
             );
         } finally {
-            identityVerificationTicketRepository.releaseSignupCompletionLock(validSignupId, lockToken);
+            releaseSignupCompletionLockSafely(validSignupId, lockToken);
         }
     }
 
@@ -371,8 +412,7 @@ public class SignupService {
             }
         } catch (BusinessException e) {
             if (e.getErrorCode() == UserErrorCode.DUPLICATE_IDENTITY) {
-                identityVerificationTicketRepository.consumeSignupTicket(signupId, requestedVerificationId);
-                signupReservationRepository.releaseReservation(signupId, reservation.loginId());
+                cleanupSignupReservationAndTicket(signupId, requestedVerificationId, reservation.loginId());
             }
             throw e;
         }
@@ -391,26 +431,49 @@ public class SignupService {
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
         try {
-            Member member = memberRepository.findById(completed.memberSn())
-                .orElseThrow(() -> new BusinessException(UserErrorCode.SIGNUP_EXPIRED));
-            Instant issueNow = Instant.now(clock);
-            Instant pendingExpiresAt = member.getCrtDt().plus(PENDING_EXPIRATION);
-            if (member.getSttsCd() != MemberStatus.PENDING
-                || Duration.between(issueNow, pendingExpiresAt).compareTo(MIN_VALID_TOKEN_TTL) < 0) {
-                throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
-            }
-
-            String decryptedPhone = piiCryptoService.decryptPhone(member.getTelnoEnc());
-            if (!identityVerificationTicketRepository.isSignupCompletionLockHeldBy(signupId, lockToken)) {
+            String memberLockToken = UUID.randomUUID().toString();
+            final boolean memberLockAcquired;
+            try {
+                memberLockAcquired = memberSessionRepository.acquireMemberLifecycleLock(
+                    completed.memberSn(),
+                    memberLockToken,
+                    MEMBER_LIFECYCLE_LOCK_TTL
+                );
+            } catch (DataAccessException e) {
                 throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
             }
-            TokenPair onboardingTokens = issueAndSaveOnboardingSession(member.getSn(), issueNow, pendingExpiresAt);
+            if (!memberLockAcquired) {
+                throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+            }
+
+            final Member member;
+            final String decryptedPhone;
+            final TokenPair onboardingTokens;
+            try {
+                if (!identityVerificationTicketRepository.isSignupCompletionLockHeldBy(signupId, lockToken)) {
+                    throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+                }
+
+                member = memberRepository.findById(completed.memberSn())
+                    .orElseThrow(() -> new BusinessException(UserErrorCode.SIGNUP_EXPIRED));
+                Instant issueNow = Instant.now(clock);
+                Instant pendingExpiresAt = member.getCrtDt().plus(PENDING_EXPIRATION);
+                if (member.getSttsCd() != MemberStatus.PENDING
+                    || Duration.between(issueNow, pendingExpiresAt).compareTo(MIN_VALID_TOKEN_TTL) < 0) {
+                    throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
+                }
+
+                decryptedPhone = piiCryptoService.decryptPhone(member.getTelnoEnc());
+                onboardingTokens = issueAndSaveOnboardingSessionIfNotUser(member.getSn(), issueNow, pendingExpiresAt)
+                    .orElseThrow(() -> new BusinessException(UserErrorCode.SIGNUP_EXPIRED));
+            } finally {
+                releaseMemberLifecycleLockSafely(completed.memberSn(), memberLockToken);
+            }
 
             // 이전 완료 직후 정리 단계만 실패해 남아 있을 수 있는 예약·티켓을 멱등하게 정리한다.
-            signupReservationRepository.findReservation(signupId).ifPresent(remaining -> {
-                identityVerificationTicketRepository.consumeSignupTicket(signupId, requestedVerificationId);
-                signupReservationRepository.releaseReservation(signupId, remaining.loginId());
-            });
+            signupReservationRepository.findReservation(signupId).ifPresent(remaining ->
+                cleanupSignupReservationAndTicket(signupId, requestedVerificationId, remaining.loginId())
+            );
 
             return new SignupIdentityResponse(
                 "PENDING",
@@ -422,11 +485,11 @@ public class SignupService {
                 completed.resumeLoginId()
             );
         } finally {
-            identityVerificationTicketRepository.releaseSignupCompletionLock(signupId, lockToken);
+            releaseSignupCompletionLockSafely(signupId, lockToken);
         }
     }
 
-    private TokenPair issueAndSaveOnboardingSession(
+    private Optional<TokenPair> issueAndSaveOnboardingSessionIfNotUser(
         Long memberSn,
         Instant issueNow,
         Instant pendingExpiresAt
@@ -443,15 +506,61 @@ public class SignupService {
             accessExpiresAt,
             pendingExpiresAt
         );
-        memberSessionRepository.saveSession(
-            memberSn,
-            sessionId,
-            jwtTokenIssuer.hashRefreshToken(onboardingTokens.refreshToken()),
-            "ONBOARDING",
-            pendingExpiresAt,
-            issueNow
-        );
-        return onboardingTokens;
+        final boolean saved;
+        try {
+            saved = memberSessionRepository.saveOnboardingSessionIfNotUser(
+                memberSn,
+                sessionId,
+                jwtTokenIssuer.hashRefreshToken(onboardingTokens.refreshToken()),
+                pendingExpiresAt,
+                issueNow
+            );
+        } catch (DataAccessException e) {
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+        }
+        return saved ? Optional.of(onboardingTokens) : Optional.empty();
+    }
+
+    private void cleanupSignupReservationAndTicket(String signupId, String verificationId, String loginId) {
+        identityVerificationTicketRepository.consumeSignupTicket(signupId, verificationId);
+        signupReservationRepository.releaseReservation(signupId, loginId);
+    }
+
+    private void releaseMemberLifecycleLockSafely(Long memberSn, String lockToken) {
+        try {
+            memberSessionRepository.releaseMemberLifecycleLock(memberSn, lockToken);
+        } catch (DataAccessException e) {
+            log.warn("회원 생애주기 락 해제 중 Valkey 오류 발생 (TTL 만료로 자동 해제 예정): memberSn={}", memberSn, e);
+        }
+    }
+
+    private void releaseSignupCompletionLockSafely(String signupId, String lockToken) {
+        try {
+            identityVerificationTicketRepository.releaseSignupCompletionLock(signupId, lockToken);
+        } catch (DataAccessException e) {
+            log.warn("가입 완료 락 해제 중 Valkey 오류 발생 (TTL 만료로 자동 해제 예정)", e);
+        }
+    }
+
+    private static boolean isAlreadyRegisteredStatus(MemberStatus status) {
+        return status == MemberStatus.ACTIVE
+            || status == MemberStatus.SUSPENDED
+            || status == MemberStatus.WITHDRAWN;
+    }
+
+    private BusinessException duplicateIdentityException(Member existing) {
+        Optional<String> masked = memberCredentialRepository
+            .findByMbrSnAndCertTypeCd(existing.getSn(), CredentialType.LOCAL)
+            .map(MemberCredential::getLgnId)
+            .map(PersonalInfoMasker::maskLoginId)
+            .filter(s -> !s.isBlank());
+        if (masked.isPresent()) {
+            return new BusinessException(
+                UserErrorCode.DUPLICATE_IDENTITY,
+                Map.of("maskedLoginId", masked.get())
+            );
+        }
+        return new BusinessException(UserErrorCode.DUPLICATE_IDENTITY);
     }
 
     private static Duration computeRecoveryTtl(Instant reservationExpiresAt, Instant now) {
