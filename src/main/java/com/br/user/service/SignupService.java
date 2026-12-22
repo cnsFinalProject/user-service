@@ -301,7 +301,10 @@ public class SignupService {
                 throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
             }
 
-            // 7단계: DB 커밋 후 ONBOARDING 세션 저장 → 단기 복구 키 저장 → 가입 예약·티켓 정리
+            // 7단계: DB 커밋 후 락 소유권 재확인 → ONBOARDING 세션 저장 → 단기 복구 키 저장 → 가입 예약·티켓 정리
+            if (!identityVerificationTicketRepository.isSignupCompletionLockHeldBy(validSignupId, lockToken)) {
+                throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+            }
             TokenPair onboardingTokens = issueAndSaveOnboardingSession(
                 confirmed.memberSn(),
                 issueNow,
@@ -383,33 +386,44 @@ public class SignupService {
         if (!completed.identityVerificationId().equals(requestedVerificationId)) {
             throw new BusinessException(UserErrorCode.IDENTITY_NOT_VERIFIED);
         }
-        Member member = memberRepository.findById(completed.memberSn())
-            .orElseThrow(() -> new BusinessException(UserErrorCode.SIGNUP_EXPIRED));
-        Instant issueNow = Instant.now(clock);
-        Instant pendingExpiresAt = member.getCrtDt().plus(PENDING_EXPIRATION);
-        if (member.getSttsCd() != MemberStatus.PENDING
-            || Duration.between(issueNow, pendingExpiresAt).compareTo(MIN_VALID_TOKEN_TTL) < 0) {
-            throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
+        String lockToken = UUID.randomUUID().toString();
+        if (!identityVerificationTicketRepository.acquireSignupRecoveryLock(signupId, lockToken, COMPLETION_LOCK_TTL)) {
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
+        try {
+            Member member = memberRepository.findById(completed.memberSn())
+                .orElseThrow(() -> new BusinessException(UserErrorCode.SIGNUP_EXPIRED));
+            Instant issueNow = Instant.now(clock);
+            Instant pendingExpiresAt = member.getCrtDt().plus(PENDING_EXPIRATION);
+            if (member.getSttsCd() != MemberStatus.PENDING
+                || Duration.between(issueNow, pendingExpiresAt).compareTo(MIN_VALID_TOKEN_TTL) < 0) {
+                throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
+            }
 
-        String decryptedPhone = piiCryptoService.decryptPhone(member.getTelnoEnc());
-        TokenPair onboardingTokens = issueAndSaveOnboardingSession(member.getSn(), issueNow, pendingExpiresAt);
+            String decryptedPhone = piiCryptoService.decryptPhone(member.getTelnoEnc());
+            if (!identityVerificationTicketRepository.isSignupCompletionLockHeldBy(signupId, lockToken)) {
+                throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+            }
+            TokenPair onboardingTokens = issueAndSaveOnboardingSession(member.getSn(), issueNow, pendingExpiresAt);
 
-        // 이전 완료 직후 정리 단계만 실패해 남아 있을 수 있는 예약·티켓을 멱등하게 정리한다.
-        signupReservationRepository.findReservation(signupId).ifPresent(remaining -> {
-            identityVerificationTicketRepository.consumeSignupTicket(signupId, requestedVerificationId);
-            signupReservationRepository.releaseReservation(signupId, remaining.loginId());
-        });
+            // 이전 완료 직후 정리 단계만 실패해 남아 있을 수 있는 예약·티켓을 멱등하게 정리한다.
+            signupReservationRepository.findReservation(signupId).ifPresent(remaining -> {
+                identityVerificationTicketRepository.consumeSignupTicket(signupId, requestedVerificationId);
+                signupReservationRepository.releaseReservation(signupId, remaining.loginId());
+            });
 
-        return new SignupIdentityResponse(
-            "PENDING",
-            "ACCOUNT",
-            member.getRlnm(),
-            PersonalInfoMasker.maskBirthDate(member.getBrdt()),
-            PersonalInfoMasker.maskPhone(decryptedPhone),
-            onboardingTokens,
-            completed.resumeLoginId()
-        );
+            return new SignupIdentityResponse(
+                "PENDING",
+                "ACCOUNT",
+                member.getRlnm(),
+                PersonalInfoMasker.maskBirthDate(member.getBrdt()),
+                PersonalInfoMasker.maskPhone(decryptedPhone),
+                onboardingTokens,
+                completed.resumeLoginId()
+            );
+        } finally {
+            identityVerificationTicketRepository.releaseSignupCompletionLock(signupId, lockToken);
+        }
     }
 
     private TokenPair issueAndSaveOnboardingSession(

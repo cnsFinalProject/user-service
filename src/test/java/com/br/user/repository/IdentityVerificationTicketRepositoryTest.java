@@ -172,4 +172,20 @@ class IdentityVerificationTicketRepositoryTest {
             eq("lock-1")
         );
     }
+
+    @Test
+    @DisplayName("복구 락 획득(SET NX)과 락 소유권 일치 여부를 검증한다")
+    void 복구_락_획득_및_소유권_확인() {
+        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.setIfAbsent("{signup}:identity:lock:signup-1", "lock-rec", Duration.ofSeconds(30)))
+            .thenReturn(true, false);
+        when(valueOperations.get("{signup}:identity:lock:signup-1"))
+            .thenReturn("lock-rec", "other-lock", null);
+
+        assertThat(repository.acquireSignupRecoveryLock("signup-1", "lock-rec", Duration.ofSeconds(30))).isTrue();
+        assertThat(repository.acquireSignupRecoveryLock("signup-1", "lock-rec", Duration.ofSeconds(30))).isFalse();
+        assertThat(repository.isSignupCompletionLockHeldBy("signup-1", "lock-rec")).isTrue();
+        assertThat(repository.isSignupCompletionLockHeldBy("signup-1", "lock-rec")).isFalse();
+        assertThat(repository.isSignupCompletionLockHeldBy("signup-1", "lock-rec")).isFalse();
+    }
 }

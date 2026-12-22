@@ -260,6 +260,28 @@ public class IdentityVerificationTicketRepository {
     }
 
     /**
+     * 가입 완료 응답 유실 복구 경로에서 동시 재시도를 직렬화하기 위해 완료 락 키를 원자적으로 획득한다.
+     */
+    public boolean acquireSignupRecoveryLock(String signupId, String lockToken, Duration lockTtl) {
+        if (lockTtl == null || lockTtl.toMillis() <= 0) {
+            throw new IllegalArgumentException("완료 처리 락 TTL은 0보다 커야 합니다.");
+        }
+        return Boolean.TRUE.equals(
+            stringRedisTemplate.opsForValue().setIfAbsent(SIGNUP_LOCK_KEY_PREFIX + signupId, lockToken, lockTtl)
+        );
+    }
+
+    /**
+     * 최종 세션 저장 직전에 현재 요청이 여전히 완료 처리 락의 소유자인지 확인한다.
+     */
+    public boolean isSignupCompletionLockHeldBy(String signupId, String lockToken) {
+        if (lockToken == null) {
+            return false;
+        }
+        return lockToken.equals(stringRedisTemplate.opsForValue().get(SIGNUP_LOCK_KEY_PREFIX + signupId));
+    }
+
+    /**
      * 완료 처리 락을 소유 토큰이 일치할 때만 해제한다.
      */
     public void releaseSignupCompletionLock(String signupId, String lockToken) {
