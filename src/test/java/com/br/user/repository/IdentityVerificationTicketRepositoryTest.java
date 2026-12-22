@@ -134,9 +134,58 @@ class IdentityVerificationTicketRepositoryTest {
         when(stringRedisTemplate.execute(
             eq(IdentityVerificationTicketRepository.CONSUME_SIGNUP_TICKET_SCRIPT),
             eq(List.of("{signup}:identity:active:signup-1")),
-            eq("\"identityVerificationId\":\"iv_s001\"")
+            eq("iv_s001")
         )).thenReturn(1L);
 
         assertThat(repository.consumeSignupTicket("signup-1", "iv_s001")).isTrue();
+    }
+
+    @Test
+    @DisplayName("완료 처리 락 획득 시 예약·티켓 재검증 결과(ACQUIRED/EXPIRED/TICKET_INVALID/LOCKED)를 반환한다")
+    void 완료_처리_락_획득_및_해제() {
+        List<String> keys = List.of(
+            "{signup}:req:signup-1",
+            "{signup}:identity:active:signup-1",
+            "{signup}:identity:lock:signup-1"
+        );
+        when(stringRedisTemplate.execute(
+            eq(IdentityVerificationTicketRepository.ACQUIRE_SIGNUP_COMPLETION_LOCK_SCRIPT),
+            eq(keys),
+            eq("iv_s001"),
+            eq("lock-1"),
+            eq("30000")
+        )).thenReturn("ACQUIRED", "LOCKED", "EXPIRED", "TICKET_INVALID");
+
+        assertThat(repository.acquireSignupCompletionLock("signup-1", "iv_s001", "lock-1", Duration.ofSeconds(30)))
+            .isEqualTo(IdentityVerificationTicketRepository.SignupCompletionLockResult.ACQUIRED);
+        assertThat(repository.acquireSignupCompletionLock("signup-1", "iv_s001", "lock-1", Duration.ofSeconds(30)))
+            .isEqualTo(IdentityVerificationTicketRepository.SignupCompletionLockResult.LOCKED);
+        assertThat(repository.acquireSignupCompletionLock("signup-1", "iv_s001", "lock-1", Duration.ofSeconds(30)))
+            .isEqualTo(IdentityVerificationTicketRepository.SignupCompletionLockResult.EXPIRED);
+        assertThat(repository.acquireSignupCompletionLock("signup-1", "iv_s001", "lock-1", Duration.ofSeconds(30)))
+            .isEqualTo(IdentityVerificationTicketRepository.SignupCompletionLockResult.TICKET_INVALID);
+
+        repository.releaseSignupCompletionLock("signup-1", "lock-1");
+        verify(stringRedisTemplate).execute(
+            eq(IdentityVerificationTicketRepository.RELEASE_SIGNUP_COMPLETION_LOCK_SCRIPT),
+            eq(List.of("{signup}:identity:lock:signup-1")),
+            eq("lock-1")
+        );
+    }
+
+    @Test
+    @DisplayName("복구 락 획득(SET NX)과 락 소유권 일치 여부를 검증한다")
+    void 복구_락_획득_및_소유권_확인() {
+        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.setIfAbsent("{signup}:identity:lock:signup-1", "lock-rec", Duration.ofSeconds(30)))
+            .thenReturn(true, false);
+        when(valueOperations.get("{signup}:identity:lock:signup-1"))
+            .thenReturn("lock-rec", "other-lock", null);
+
+        assertThat(repository.acquireSignupRecoveryLock("signup-1", "lock-rec", Duration.ofSeconds(30))).isTrue();
+        assertThat(repository.acquireSignupRecoveryLock("signup-1", "lock-rec", Duration.ofSeconds(30))).isFalse();
+        assertThat(repository.isSignupCompletionLockHeldBy("signup-1", "lock-rec")).isTrue();
+        assertThat(repository.isSignupCompletionLockHeldBy("signup-1", "lock-rec")).isFalse();
+        assertThat(repository.isSignupCompletionLockHeldBy("signup-1", "lock-rec")).isFalse();
     }
 }

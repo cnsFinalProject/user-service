@@ -54,6 +54,35 @@ public class JwtTokenIssuer {
         return new TokenPair(accessToken, expiresAt, refreshToken, expiresAt);
     }
 
+    /**
+     * API-USR-05 가입 대기(PENDING) 회원 전용 TokenPair(typ=ONBOARDING, sid 포함)를 절대 만료 시각 기준으로 발급한다.
+     * gateway-service의 SessionCheck는 ONBOARDING 토큰의 sub(memberSn)와 sid를 Valkey session:{memberSn}과 대조한다.
+     */
+    public TokenPair issueOnboardingTokens(
+        Long memberSn,
+        String sessionId,
+        Instant issuedAt,
+        Instant accessExpiresAt,
+        Instant refreshExpiresAt
+    ) {
+        if (issuedAt == null || accessExpiresAt == null || refreshExpiresAt == null
+            || !accessExpiresAt.isAfter(issuedAt) || !refreshExpiresAt.isAfter(issuedAt)) {
+            throw new IllegalArgumentException("ONBOARDING 토큰 만료 시각은 발급 시각 이후여야 합니다.");
+        }
+
+        JWTClaimsSet claims = new JWTClaimsSet.Builder()
+            .subject(String.valueOf(memberSn))
+            .claim("typ", "ONBOARDING")
+            .claim("sid", sessionId)
+            .issueTime(Date.from(issuedAt))
+            .expirationTime(Date.from(accessExpiresAt))
+            .build();
+
+        String accessToken = sign(claims);
+        String refreshToken = generateOpaqueRefreshToken();
+        return new TokenPair(accessToken, accessExpiresAt, refreshToken, refreshExpiresAt);
+    }
+
     /** Refresh Token을 Valkey에 안전하게 보관하기 위한 SHA-256 16진수 해시. */
     public String hashRefreshToken(String refreshToken) {
         try {

@@ -25,6 +25,7 @@ public class IdentityVerificationTicketRepository {
 
     private static final String SIGNUP_REQ_KEY_PREFIX = "{signup}:req:";
     private static final String SIGNUP_ACTIVE_KEY_PREFIX = "{signup}:identity:active:";
+    private static final String SIGNUP_LOCK_KEY_PREFIX = "{signup}:identity:lock:";
     private static final String GENERAL_TICKET_KEY_PREFIX = "{identity}:ticket:";
 
     /**
@@ -59,9 +60,9 @@ public class IdentityVerificationTicketRepository {
     );
 
     /**
-     * 가입용 본인인증 티켓 1회 원자 소비 스크립트 (API-USR-05 DB 커밋 후 호출).
+     * 가입용 본인인증 티켓 1회 원자 소비 스크립트 (API-USR-05 DB 커밋·세션 저장 후 호출).
      * KEYS: [1] {signup}:identity:active:{signupId}
-     * ARGV: [1] expectedTicketIdSnippet (예: "identityVerificationId":"iv_...")
+     * ARGV: [1] expectedTicketId
      */
     static final DefaultRedisScript<Long> CONSUME_SIGNUP_TICKET_SCRIPT = new DefaultRedisScript<>(
         """
@@ -69,7 +70,49 @@ public class IdentityVerificationTicketRepository {
         if not raw then
             return 0
         end
-        if string.find(raw, ARGV[1], 1, true) then
+        local ok, decoded = pcall(cjson.decode, raw)
+        if ok and decoded and decoded['identityVerificationId'] == ARGV[1] then
+            return redis.call('del', KEYS[1])
+        end
+        return 0
+        """,
+        Long.class
+    );
+
+    /**
+     * 포트원 조회 직후 가입 예약·티켓 유효성을 재확인하면서 완료 처리 권한(락)을 원자적으로 확보한다.
+     * KEYS: [1] {signup}:req:{signupId}, [2] {signup}:identity:active:{signupId}, [3] {signup}:identity:lock:{signupId}
+     * ARGV: [1] expectedTicketId, [2] lockToken, [3] lockTtlMillis
+     */
+    static final DefaultRedisScript<String> ACQUIRE_SIGNUP_COMPLETION_LOCK_SCRIPT = new DefaultRedisScript<>(
+        """
+        if redis.call('pttl', KEYS[1]) <= 0 then
+            return 'EXPIRED'
+        end
+        local raw = redis.call('get', KEYS[2])
+        if not raw then
+            return 'TICKET_INVALID'
+        end
+        local ok, decoded = pcall(cjson.decode, raw)
+        if not ok or not decoded or decoded['identityVerificationId'] ~= ARGV[1] then
+            return 'TICKET_INVALID'
+        end
+        if redis.call('set', KEYS[3], ARGV[2], 'NX', 'PX', tonumber(ARGV[3])) then
+            return 'ACQUIRED'
+        end
+        return 'LOCKED'
+        """,
+        String.class
+    );
+
+    /**
+     * 완료 처리 락 소유자 토큰이 일치할 때만 안전하게 해제한다.
+     * KEYS: [1] {signup}:identity:lock:{signupId}
+     * ARGV: [1] lockToken
+     */
+    static final DefaultRedisScript<Long> RELEASE_SIGNUP_COMPLETION_LOCK_SCRIPT = new DefaultRedisScript<>(
+        """
+        if redis.call('get', KEYS[1]) == ARGV[1] then
             return redis.call('del', KEYS[1])
         end
         return 0
@@ -176,9 +219,77 @@ public class IdentityVerificationTicketRepository {
         Long deleted = stringRedisTemplate.execute(
             CONSUME_SIGNUP_TICKET_SCRIPT,
             List.of(SIGNUP_ACTIVE_KEY_PREFIX + signupId),
-            "\"identityVerificationId\":\"" + expectedTicketId + "\""
+            expectedTicketId
         );
         return Long.valueOf(1L).equals(deleted);
+    }
+
+    /**
+     * 포트원 조회 직후 가입 예약·티켓이 여전히 유효한지 확인하고 완료 처리 락을 원자적으로 확보한다.
+     */
+    public SignupCompletionLockResult acquireSignupCompletionLock(
+        String signupId,
+        String expectedTicketId,
+        String lockToken,
+        Duration lockTtl
+    ) {
+        if (lockTtl == null || lockTtl.toMillis() <= 0) {
+            throw new IllegalArgumentException("완료 처리 락 TTL은 0보다 커야 합니다.");
+        }
+        String result = stringRedisTemplate.execute(
+            ACQUIRE_SIGNUP_COMPLETION_LOCK_SCRIPT,
+            List.of(
+                SIGNUP_REQ_KEY_PREFIX + signupId,
+                SIGNUP_ACTIVE_KEY_PREFIX + signupId,
+                SIGNUP_LOCK_KEY_PREFIX + signupId
+            ),
+            expectedTicketId,
+            lockToken,
+            String.valueOf(lockTtl.toMillis())
+        );
+        if ("ACQUIRED".equals(result)) {
+            return SignupCompletionLockResult.ACQUIRED;
+        }
+        if ("EXPIRED".equals(result)) {
+            return SignupCompletionLockResult.EXPIRED;
+        }
+        if ("TICKET_INVALID".equals(result)) {
+            return SignupCompletionLockResult.TICKET_INVALID;
+        }
+        return SignupCompletionLockResult.LOCKED;
+    }
+
+    /**
+     * 가입 완료 응답 유실 복구 경로에서 동시 재시도를 직렬화하기 위해 완료 락 키를 원자적으로 획득한다.
+     */
+    public boolean acquireSignupRecoveryLock(String signupId, String lockToken, Duration lockTtl) {
+        if (lockTtl == null || lockTtl.toMillis() <= 0) {
+            throw new IllegalArgumentException("완료 처리 락 TTL은 0보다 커야 합니다.");
+        }
+        return Boolean.TRUE.equals(
+            stringRedisTemplate.opsForValue().setIfAbsent(SIGNUP_LOCK_KEY_PREFIX + signupId, lockToken, lockTtl)
+        );
+    }
+
+    /**
+     * 최종 세션 저장 직전에 현재 요청이 여전히 완료 처리 락의 소유자인지 확인한다.
+     */
+    public boolean isSignupCompletionLockHeldBy(String signupId, String lockToken) {
+        if (lockToken == null) {
+            return false;
+        }
+        return lockToken.equals(stringRedisTemplate.opsForValue().get(SIGNUP_LOCK_KEY_PREFIX + signupId));
+    }
+
+    /**
+     * 완료 처리 락을 소유 토큰이 일치할 때만 해제한다.
+     */
+    public void releaseSignupCompletionLock(String signupId, String lockToken) {
+        stringRedisTemplate.execute(
+            RELEASE_SIGNUP_COMPLETION_LOCK_SCRIPT,
+            List.of(SIGNUP_LOCK_KEY_PREFIX + signupId),
+            lockToken
+        );
     }
 
     /**
@@ -186,5 +297,12 @@ public class IdentityVerificationTicketRepository {
      */
     public boolean consumeGeneralTicket(String ticketId) {
         return Boolean.TRUE.equals(stringRedisTemplate.delete(GENERAL_TICKET_KEY_PREFIX + ticketId));
+    }
+
+    public enum SignupCompletionLockResult {
+        ACQUIRED,
+        EXPIRED,
+        TICKET_INVALID,
+        LOCKED
     }
 }
