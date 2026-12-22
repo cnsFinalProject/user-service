@@ -59,31 +59,42 @@ class AccountCandidateServiceTest {
     void 유효한_PENDING_회원이_SIGNUP_목적으로_조회하면_계좌_후보_목록을_반환한다() {
         Member pending = member(10L, MemberStatus.PENDING, FIXED_NOW.minus(Duration.ofDays(2)));
         when(memberRepository.findById(10L)).thenReturn(Optional.of(pending));
-        when(tradeAccountClient.listAccountCandidates(10L, AccountCandidatePurpose.SIGNUP)).thenReturn(List.of(
-            new TradeAccountCandidate("acct_ref_1", "004", "KB국민은행", "모의은행 입출금", "110-***-***890")
+        when(tradeAccountClient.listAccountCandidates(10L)).thenReturn(List.of(
+            new TradeAccountCandidate("acct_ref_1", "901", "모의은행 A", "모의은행 A 입출금", "901-***-***123", "홍길동", "199000000000000000000001")
         ));
 
         AccountCandidatesResponse response = service.listCandidates("10", "SIGNUP");
 
         assertThat(response.items()).hasSize(1);
         assertThat(response.items().get(0).accountRef()).isEqualTo("acct_ref_1");
-        assertThat(response.items().get(0).bankCode()).isEqualTo("004");
-        assertThat(response.items().get(0).maskedNumber()).isEqualTo("110-***-***890");
-        verify(tradeAccountClient).listAccountCandidates(10L, AccountCandidatePurpose.SIGNUP);
+        assertThat(response.items().get(0).bankCode()).isEqualTo("901");
+        assertThat(response.items().get(0).maskedNumber()).isEqualTo("901-***-***123");
+        verify(tradeAccountClient).listAccountCandidates(10L);
     }
 
     @Test
     void ACTIVE_회원이_CHANGE_목적으로_조회하면_계좌_후보_목록을_반환한다() {
         Member active = member(20L, MemberStatus.ACTIVE, FIXED_NOW.minus(Duration.ofDays(30)));
         when(memberRepository.findById(20L)).thenReturn(Optional.of(active));
-        when(tradeAccountClient.listAccountCandidates(20L, AccountCandidatePurpose.CHANGE)).thenReturn(List.of(
-            new TradeAccountCandidate("acct_ref_2", "088", "신한은행", "모의은행 자유입출금", "110-***-***456")
+        when(tradeAccountClient.listAccountCandidates(20L)).thenReturn(List.of(
+            new TradeAccountCandidate("acct_ref_2", "902", "모의은행 B", "모의은행 B 자유입출금", "902-***-***456", "홍길동", "199000000000000000000002")
         ));
 
         AccountCandidatesResponse response = service.listCandidates("20", "CHANGE");
 
         assertThat(response.items()).hasSize(1);
         assertThat(response.items().get(0).accountRef()).isEqualTo("acct_ref_2");
+    }
+
+    @Test
+    void trade가_빈_목록을_반환하면_오류_없이_빈_items를_반환한다() {
+        Member pending = member(15L, MemberStatus.PENDING, FIXED_NOW.minus(Duration.ofDays(1)));
+        when(memberRepository.findById(15L)).thenReturn(Optional.of(pending));
+        when(tradeAccountClient.listAccountCandidates(15L)).thenReturn(List.of());
+
+        AccountCandidatesResponse response = service.listCandidates("15", "SIGNUP");
+
+        assertThat(response.items()).isEmpty();
     }
 
     @Test

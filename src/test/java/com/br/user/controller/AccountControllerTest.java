@@ -37,7 +37,7 @@ class AccountControllerTest {
     void 주계좌_후보_조회_성공시_200_OK와_items를_반환한다() throws Exception {
         when(accountCandidateService.listCandidates("10", "SIGNUP")).thenReturn(
             new AccountCandidatesResponse(List.of(
-                new AccountView("acct_ref_mock_kb_001", "004", "KB국민은행", "모의은행 입출금", "110-***-***890")
+                new AccountView("acct_ref_mock_901_001", "901", "모의은행 A", "모의은행 A 입출금", "901-***-***123")
             ))
         );
 
@@ -45,11 +45,33 @@ class AccountControllerTest {
                 .header("X-User-Id", "10")
                 .param("purpose", "SIGNUP"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.items[0].accountRef").value("acct_ref_mock_kb_001"))
-            .andExpect(jsonPath("$.items[0].bankCode").value("004"))
-            .andExpect(jsonPath("$.items[0].bankName").value("KB국민은행"))
-            .andExpect(jsonPath("$.items[0].productName").value("모의은행 입출금"))
-            .andExpect(jsonPath("$.items[0].maskedNumber").value("110-***-***890"));
+            .andExpect(jsonPath("$.items[0].accountRef").value("acct_ref_mock_901_001"))
+            .andExpect(jsonPath("$.items[0].bankCode").value("901"))
+            .andExpect(jsonPath("$.items[0].bankName").value("모의은행 A"))
+            .andExpect(jsonPath("$.items[0].productName").value("모의은행 A 입출금"))
+            .andExpect(jsonPath("$.items[0].maskedNumber").value("901-***-***123"));
+    }
+
+    @Test
+    void X_User_Id_헤더가_누락되면_401_UNAUTHENTICATED를_반환한다() throws Exception {
+        when(accountCandidateService.listCandidates(null, "SIGNUP"))
+            .thenThrow(new BusinessException(CommonErrorCode.UNAUTHENTICATED));
+
+        mockMvc.perform(get("/api/v1/me/accounts/candidates")
+                .param("purpose", "SIGNUP"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+    }
+
+    @Test
+    void purpose_파라미터가_누락되면_400_VALIDATION_FAILED를_반환한다() throws Exception {
+        when(accountCandidateService.listCandidates("10", null))
+            .thenThrow(new BusinessException(CommonErrorCode.VALIDATION_FAILED));
+
+        mockMvc.perform(get("/api/v1/me/accounts/candidates")
+                .header("X-User-Id", "10"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
     }
 
     @Test

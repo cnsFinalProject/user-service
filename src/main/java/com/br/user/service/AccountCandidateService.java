@@ -54,7 +54,7 @@ public class AccountCandidateService {
 
         validateMemberStatusForPurpose(member, purpose, Instant.now(clock));
 
-        List<TradeAccountCandidate> candidates = tradeAccountClient.listAccountCandidates(memberSn, purpose);
+        List<TradeAccountCandidate> candidates = tradeAccountClient.listAccountCandidates(memberSn);
         List<AccountView> items = candidates.stream()
             .map(c -> new AccountView(
                 c.accountRef(),

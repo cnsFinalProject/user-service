@@ -1,5 +1,10 @@
 # 로컬: infrastructure/local Compose의 앱 MariaDB에 붙는다. 비밀번호는 Compose 기본값과 같은 local이고, 바꿨으면 LOCAL_DB_PASSWORD로 준다
+# infrastructure/local/.env(docker compose up -d 시 자동 생성)의 JWT_PRIVATE_KEY_LOCATION · SERVICE_TOKEN을 자동 로드한다.
 spring:
+  config:
+    import:
+      - optional:file:../infrastructure/local/.env[.properties]
+      - optional:file:../../infrastructure/local/.env[.properties]
   datasource:
     url: jdbc:mariadb://localhost:${LOCAL_DB_PORT:3307}/user_db
     username: user_app
@@ -16,3 +21,8 @@ spring:
 server:
   # gateway local 프로필의 USER_URL 주소와 같은 포트. 배포는 기본값 8080을 쓴다
   port: 8089
+
+user:
+  trade:
+    # 로컬 기본은 Mock, 로컬에서 trade-service 실연동 시험 시 USER_TRADE_MOCK=false로 전환
+    mock: ${USER_TRADE_MOCK:true}
