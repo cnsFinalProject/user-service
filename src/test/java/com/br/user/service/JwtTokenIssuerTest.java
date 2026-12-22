@@ -34,6 +34,7 @@ class JwtTokenIssuerTest {
         assertThat(pair.refreshToken()).isNotBlank();
 
         SignedJWT jwt = SignedJWT.parse(pair.accessToken());
+        assertThat(jwt.getJWTClaimsSet().getIssuer()).isEqualTo("baroborrow-user");
         assertThat(jwt.getJWTClaimsSet().getSubject()).isEqualTo("signup-123");
         assertThat(jwt.getJWTClaimsSet().getStringClaim("typ")).isEqualTo("SIGNUP");
         assertThat(jwt.getJWTClaimsSet().getExpirationTime().toInstant()).isEqualTo(expectedExpiresAt);
@@ -63,6 +64,7 @@ class JwtTokenIssuerTest {
         assertThat(pair.refreshToken()).isNotBlank();
 
         SignedJWT jwt = SignedJWT.parse(pair.accessToken());
+        assertThat(jwt.getJWTClaimsSet().getIssuer()).isEqualTo("baroborrow-user");
         assertThat(jwt.getJWTClaimsSet().getSubject()).isEqualTo("42");
         assertThat(jwt.getJWTClaimsSet().getStringClaim("typ")).isEqualTo("ONBOARDING");
         assertThat(jwt.getJWTClaimsSet().getStringClaim("sid")).isEqualTo("sid-uuid-001");

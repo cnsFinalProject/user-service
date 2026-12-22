@@ -23,12 +23,13 @@ import org.springframework.stereotype.Component;
 
 /**
  * gateway-service(SecurityConfig · AuthHeaderFilter) 규격에 맞춘 RS256 JWT 발급기.
- * 필수 클레임: sub(주체 ID), typ(SIGNUP | ONBOARDING | USER), iat, exp.
+ * 필수 클레임: iss(baroborrow-user), sub(주체 ID), typ(SIGNUP | ONBOARDING | USER), iat, exp.
  */
 @Component
 @RequiredArgsConstructor
 public class JwtTokenIssuer {
 
+    public static final String ISSUER = "baroborrow-user";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final RSAPrivateKey jwtSigningPrivateKey;
@@ -43,6 +44,7 @@ public class JwtTokenIssuer {
         Instant expiresAt = now.plus(ttl);
 
         JWTClaimsSet claims = new JWTClaimsSet.Builder()
+            .issuer(ISSUER)
             .subject(signupId)
             .claim("typ", "SIGNUP")
             .issueTime(Date.from(now))
@@ -71,6 +73,7 @@ public class JwtTokenIssuer {
         }
 
         JWTClaimsSet claims = new JWTClaimsSet.Builder()
+            .issuer(ISSUER)
             .subject(String.valueOf(memberSn))
             .claim("typ", "ONBOARDING")
             .claim("sid", sessionId)
