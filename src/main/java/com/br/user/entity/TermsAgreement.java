@@ -45,8 +45,17 @@ public class TermsAgreement {
     @Column(name = "agre_dt", nullable = false)
     private Instant agreDt;
 
+    @Column(name = "frst_rgtr_id", nullable = false, length = 50)
+    private String frstRgtrId;
+
     @Column(name = "crt_dt", nullable = false, updatable = false)
     private Instant crtDt;
+
+    @Column(name = "last_mdfr_id", nullable = false, length = 50)
+    private String lastMdfrId;
+
+    @Column(name = "mdfcn_dt", nullable = false)
+    private Instant mdfcnDt;
 
     @Builder
     private TermsAgreement(
@@ -55,14 +64,21 @@ public class TermsAgreement {
         String trmsVer,
         boolean agreYn,
         Instant agreDt,
-        Instant crtDt
+        String frstRgtrId,
+        Instant crtDt,
+        String lastMdfrId,
+        Instant mdfcnDt
     ) {
         Instant now = crtDt != null ? crtDt : Instant.now();
+        String actor = frstRgtrId != null ? frstRgtrId : "SVC:user-service";
         this.mbrSn = mbrSn;
         this.trmsCd = trmsCd;
         this.trmsVer = trmsVer;
         this.agreYn = agreYn;
         this.agreDt = agreDt != null ? agreDt : now;
+        this.frstRgtrId = actor;
         this.crtDt = now;
+        this.lastMdfrId = lastMdfrId != null ? lastMdfrId : actor;
+        this.mdfcnDt = mdfcnDt != null ? mdfcnDt : now;
     }
 }

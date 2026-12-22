@@ -83,12 +83,30 @@ public class TermsCatalog {
      * - SIGNUP 범위 외 termsId 또는 중복 제출: 400 VALIDATION_FAILED
      */
     public Map<TermsCode, String> validateSignupAgreements(List<AgreementItem> items) {
+        return validateRequiredAgreements(items, SIGNUP_TERMS, UserErrorCode.TERMS_REQUIRED);
+    }
+
+    /**
+     * API-USR-08 오픈뱅킹 필수 약관 2종(OPENBANKING_INQUIRY, OPENBANKING_WITHDRAW) 검증.
+     * - 미동의(agreed=false) 또는 필수 약관 누락: 422 CONSENT_REQUIRED
+     * - 현재 약관 버전 불일치: 422 TERMS_VERSION_MISMATCH
+     * - OPENBANKING 범위 외 termsId 또는 중복 제출: 400 VALIDATION_FAILED
+     */
+    public Map<TermsCode, String> validateOpenBankingAgreements(List<AgreementItem> items) {
+        return validateRequiredAgreements(items, OPENBANKING_TERMS, UserErrorCode.CONSENT_REQUIRED);
+    }
+
+    private Map<TermsCode, String> validateRequiredAgreements(
+        List<AgreementItem> items,
+        List<TermsItemResponse> requiredTerms,
+        UserErrorCode missingOrDisagreedCode
+    ) {
         if (items == null || items.isEmpty()) {
-            throw new BusinessException(UserErrorCode.TERMS_REQUIRED);
+            throw new BusinessException(missingOrDisagreedCode);
         }
 
         Map<String, TermsItemResponse> expectedByTermsId = new HashMap<>();
-        for (TermsItemResponse term : SIGNUP_TERMS) {
+        for (TermsItemResponse term : requiredTerms) {
             expectedByTermsId.put(term.termsId(), term);
         }
 
@@ -102,7 +120,7 @@ public class TermsCatalog {
                 throw new BusinessException(CommonErrorCode.VALIDATION_FAILED);
             }
             if (!Boolean.TRUE.equals(item.agreed())) {
-                throw new BusinessException(UserErrorCode.TERMS_REQUIRED);
+                throw new BusinessException(missingOrDisagreedCode);
             }
             if (item.version() == null || !expected.version().equals(item.version().strip())) {
                 throw new BusinessException(UserErrorCode.TERMS_VERSION_MISMATCH);
@@ -113,8 +131,8 @@ public class TermsCatalog {
             }
         }
 
-        if (validated.size() != SIGNUP_TERMS.size()) {
-            throw new BusinessException(UserErrorCode.TERMS_REQUIRED);
+        if (validated.size() != requiredTerms.size()) {
+            throw new BusinessException(missingOrDisagreedCode);
         }
         return validated;
     }

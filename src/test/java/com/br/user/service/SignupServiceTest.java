@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -539,6 +540,14 @@ class SignupServiceTest {
         Instant pendingExpiresAt = FIXED_NOW.plus(Duration.ofDays(7));
         TokenPair onboardingPair = new TokenPair("onboarding.jwt", FIXED_NOW.plus(Duration.ofMinutes(15)), "onboarding.rt", pendingExpiresAt);
 
+        Member latestPending = Member.builder()
+            .rlnm("홍길동")
+            .brdt(LocalDate.of(2007, 12, 18))
+            .sttsCd(MemberStatus.PENDING)
+            .crtDt(FIXED_NOW)
+            .build();
+        ReflectionTestUtils.setField(latestPending, "sn", 77L);
+
         when(signupReservationRepository.findCompletedSignup(signupId)).thenReturn(Optional.empty());
         when(signupReservationRepository.findReservation(signupId)).thenReturn(Optional.of(reservation));
         when(signupReservationRepository.findTermsAgreement(signupId)).thenReturn(Optional.of(agreed));
@@ -548,6 +557,9 @@ class SignupServiceTest {
             .thenReturn(SignupCompletionLockResult.ACQUIRED);
         when(identityVerificationTicketRepository.isSignupCompletionLockHeldBy(eq(signupId), anyString()))
             .thenReturn(true);
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(77L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(true);
+        when(memberRepository.findById(77L)).thenReturn(Optional.of(latestPending));
         when(piiCryptoService.hashCi("raw-ci")).thenReturn("ci-hash");
         when(piiCryptoService.hashPhone("01012345678")).thenReturn("phone-hash");
         when(piiCryptoService.encryptPhone("01012345678")).thenReturn(new byte[] {1, 2, 3});
@@ -556,6 +568,8 @@ class SignupServiceTest {
         when(jwtTokenIssuer.issueOnboardingTokens(eq(77L), anyString(), eq(FIXED_NOW), eq(FIXED_NOW.plus(Duration.ofMinutes(15))), eq(pendingExpiresAt)))
             .thenReturn(onboardingPair);
         when(jwtTokenIssuer.hashRefreshToken("onboarding.rt")).thenReturn("hashed-onboarding-rt");
+        when(memberSessionRepository.saveOnboardingSessionIfNotUser(eq(77L), anyString(), eq("hashed-onboarding-rt"), eq(pendingExpiresAt), eq(FIXED_NOW)))
+            .thenReturn(true);
 
         SignupIdentityResponse response = signupService.completeIdentityVerification(signupId, new SignupIdentityRequest(ivId));
 
@@ -566,7 +580,8 @@ class SignupServiceTest {
         assertThat(response.phoneMasked()).isEqualTo("010-****-5678");
         assertThat(response.tokens()).isEqualTo(onboardingPair);
         assertThat(response.resumeLoginId()).isNull();
-        verify(memberSessionRepository).saveSession(eq(77L), anyString(), eq("hashed-onboarding-rt"), eq("ONBOARDING"), eq(pendingExpiresAt), eq(FIXED_NOW));
+        verify(memberSessionRepository).saveOnboardingSessionIfNotUser(eq(77L), anyString(), eq("hashed-onboarding-rt"), eq(pendingExpiresAt), eq(FIXED_NOW));
+        verify(memberSessionRepository).releaseMemberLifecycleLock(eq(77L), anyString());
         verify(signupReservationRepository).saveCompletedSignup(eq(signupId), eq(new CompletedSignupRecord(ivId, 77L, null)), eq(Duration.ofMinutes(10)));
         verify(identityVerificationTicketRepository).consumeSignupTicket(signupId, ivId);
         verify(signupReservationRepository).releaseReservation(signupId, "baro2026");
@@ -618,6 +633,8 @@ class SignupServiceTest {
             .thenReturn(Optional.of(new CompletedSignupRecord(ivId, 77L, null)));
         when(identityVerificationTicketRepository.acquireSignupRecoveryLock(eq(signupId), anyString(), eq(Duration.ofSeconds(30))))
             .thenReturn(true);
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(77L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(true);
         when(identityVerificationTicketRepository.isSignupCompletionLockHeldBy(eq(signupId), anyString()))
             .thenReturn(true);
         when(memberRepository.findById(77L)).thenReturn(Optional.of(pending));
@@ -625,6 +642,8 @@ class SignupServiceTest {
         when(jwtTokenIssuer.issueOnboardingTokens(eq(77L), anyString(), eq(FIXED_NOW), eq(FIXED_NOW.plus(Duration.ofMinutes(15))), eq(pendingExpiresAt)))
             .thenReturn(recoveredPair);
         when(jwtTokenIssuer.hashRefreshToken("recovered.rt")).thenReturn("hashed-recovered-rt");
+        when(memberSessionRepository.saveOnboardingSessionIfNotUser(eq(77L), anyString(), eq("hashed-recovered-rt"), eq(pendingExpiresAt), eq(FIXED_NOW)))
+            .thenReturn(true);
 
         SignupIdentityResponse response = signupService.completeIdentityVerification(signupId, new SignupIdentityRequest(ivId));
 
@@ -632,9 +651,141 @@ class SignupServiceTest {
         assertThat(response.nextStep()).isEqualTo("ACCOUNT");
         assertThat(response.phoneMasked()).isEqualTo("010-****-5678");
         assertThat(response.tokens()).isEqualTo(recoveredPair);
-        verify(memberSessionRepository).saveSession(eq(77L), anyString(), eq("hashed-recovered-rt"), eq("ONBOARDING"), eq(pendingExpiresAt), eq(FIXED_NOW));
+        verify(memberSessionRepository).saveOnboardingSessionIfNotUser(eq(77L), anyString(), eq("hashed-recovered-rt"), eq(pendingExpiresAt), eq(FIXED_NOW));
+        verify(memberSessionRepository).releaseMemberLifecycleLock(eq(77L), anyString());
         verify(identityVerificationTicketRepository).releaseSignupCompletionLock(eq(signupId), anyString());
         verifyNoInteractions(identityVerificationService, signupPersistenceService);
+    }
+
+    @Test
+    void 복구_요청이_회원_락_안에서_이미_ACTIVE로_전환된_회원을_확인하면_ONBOARDING을_발급하지_않고_410을_던진다() {
+        String signupId = "11111111-2222-3333-4444-555555555555";
+        String ivId = "iv_11112222333344445555666677778888";
+        Member active = Member.builder()
+            .rlnm("홍길동")
+            .brdt(LocalDate.of(1997, 5, 14))
+            .telnoEnc(new byte[] {9, 9})
+            .sttsCd(MemberStatus.ACTIVE)
+            .crtDt(FIXED_NOW.minus(Duration.ofMinutes(1)))
+            .build();
+        ReflectionTestUtils.setField(active, "sn", 77L);
+
+        when(signupReservationRepository.findCompletedSignup(signupId))
+            .thenReturn(Optional.of(new CompletedSignupRecord(ivId, 77L, null)));
+        when(identityVerificationTicketRepository.acquireSignupRecoveryLock(eq(signupId), anyString(), eq(Duration.ofSeconds(30))))
+            .thenReturn(true);
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(77L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(true);
+        when(identityVerificationTicketRepository.isSignupCompletionLockHeldBy(eq(signupId), anyString()))
+            .thenReturn(true);
+        when(memberRepository.findById(77L)).thenReturn(Optional.of(active));
+
+        assertThatThrownBy(() -> signupService.completeIdentityVerification(signupId, new SignupIdentityRequest(ivId)))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(UserErrorCode.SIGNUP_EXPIRED);
+
+        verify(memberSessionRepository, never()).saveOnboardingSessionIfNotUser(any(), any(), any(), any(), any());
+        verify(memberSessionRepository).releaseMemberLifecycleLock(eq(77L), anyString());
+        verify(identityVerificationTicketRepository).releaseSignupCompletionLock(eq(signupId), anyString());
+    }
+
+    @Test
+    void 본인인증_재개_중_회원_락_안에서_회원이_이미_ACTIVE이면_예약과_티켓을_정리하고_DUPLICATE_IDENTITY를_던진다() {
+        String signupId = "11111111-2222-3333-4444-555555555555";
+        String ivId = "iv_11112222333344445555666677778888";
+        SignupReservation reservation = new SignupReservation("baro2026", "$2a$10$hash", "rt-hash", FIXED_NOW.plus(Duration.ofMinutes(20)));
+        AgreedTermsRecord agreed = new AgreedTermsRecord(FIXED_NOW.minusSeconds(10), Map.of(TermsCode.SERVICE, "2026-12-01"));
+        IdentityVerificationTicket ticket = new IdentityVerificationTicket(ivId, IdentityVerificationPurpose.SIGNUP, signupId, FIXED_NOW.minusSeconds(10));
+        VerifiedIdentity verified = new VerifiedIdentity(ivId, "raw-ci", "홍길동", LocalDate.of(1997, 5, 14), "01012345678", FIXED_NOW.minusSeconds(2));
+        Member activeMember = Member.builder()
+            .rlnm("홍길동")
+            .brdt(LocalDate.of(1997, 5, 14))
+            .sttsCd(MemberStatus.ACTIVE)
+            .crtDt(FIXED_NOW.minus(Duration.ofMinutes(5)))
+            .build();
+        ReflectionTestUtils.setField(activeMember, "sn", 77L);
+
+        when(signupReservationRepository.findCompletedSignup(signupId)).thenReturn(Optional.empty());
+        when(signupReservationRepository.findReservation(signupId)).thenReturn(Optional.of(reservation));
+        when(signupReservationRepository.findTermsAgreement(signupId)).thenReturn(Optional.of(agreed));
+        when(identityVerificationTicketRepository.findSignupTicket(signupId)).thenReturn(Optional.of(ticket));
+        when(identityVerificationService.verifyForSignup(ivId)).thenReturn(verified);
+        when(identityVerificationTicketRepository.acquireSignupCompletionLock(eq(signupId), eq(ivId), anyString(), any()))
+            .thenReturn(SignupCompletionLockResult.ACQUIRED);
+        when(piiCryptoService.hashCi("raw-ci")).thenReturn("ci-hash");
+        when(piiCryptoService.hashPhone("01012345678")).thenReturn("phone-hash");
+        when(piiCryptoService.encryptPhone("01012345678")).thenReturn(new byte[] {1, 2, 3});
+        when(signupPersistenceService.confirmPendingMember(eq(reservation), eq(agreed), eq(verified), eq("ci-hash"), eq("phone-hash"), any(), eq(FIXED_NOW), eq(Duration.ofDays(7))))
+            .thenReturn(new ConfirmedSignup(77L, FIXED_NOW.minus(Duration.ofMinutes(5)), "oldlogin"));
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(77L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(true);
+        when(identityVerificationTicketRepository.isSignupCompletionLockHeldBy(eq(signupId), anyString()))
+            .thenReturn(true);
+        when(memberRepository.findById(77L)).thenReturn(Optional.of(activeMember));
+        when(memberCredentialRepository.findByMbrSnAndCertTypeCd(77L, CredentialType.LOCAL))
+            .thenReturn(Optional.of(MemberCredential.builder().mbrSn(77L).certTypeCd(CredentialType.LOCAL).lgnId("oldlogin").pswdHash("h").build()));
+
+        assertThatThrownBy(() -> signupService.completeIdentityVerification(signupId, new SignupIdentityRequest(ivId)))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(UserErrorCode.DUPLICATE_IDENTITY);
+
+        verify(memberSessionRepository, never()).saveOnboardingSessionIfNotUser(any(), any(), any(), any(), any());
+        verify(identityVerificationTicketRepository).consumeSignupTicket(signupId, ivId);
+        verify(signupReservationRepository).releaseReservation(signupId, "baro2026");
+        verify(memberSessionRepository).releaseMemberLifecycleLock(eq(77L), anyString());
+        verify(identityVerificationTicketRepository).releaseSignupCompletionLock(eq(signupId), anyString());
+    }
+
+    @Test
+    void Valkey에_이미_USER_세션이_존재하면_ONBOARDING으로_덮어쓰지_않고_503을_던진다() {
+        String signupId = "11111111-2222-3333-4444-555555555555";
+        String ivId = "iv_11112222333344445555666677778888";
+        SignupReservation reservation = new SignupReservation("baro2026", "$2a$10$hash", "rt-hash", FIXED_NOW.plus(Duration.ofMinutes(20)));
+        AgreedTermsRecord agreed = new AgreedTermsRecord(FIXED_NOW.minusSeconds(10), Map.of(TermsCode.SERVICE, "2026-12-01"));
+        IdentityVerificationTicket ticket = new IdentityVerificationTicket(ivId, IdentityVerificationPurpose.SIGNUP, signupId, FIXED_NOW.minusSeconds(10));
+        VerifiedIdentity verified = new VerifiedIdentity(ivId, "raw-ci", "홍길동", LocalDate.of(1997, 5, 14), "01012345678", FIXED_NOW.minusSeconds(2));
+        Instant pendingExpiresAt = FIXED_NOW.plus(Duration.ofDays(7));
+        TokenPair onboardingPair = new TokenPair("onboarding.jwt", FIXED_NOW.plus(Duration.ofMinutes(15)), "onboarding.rt", pendingExpiresAt);
+        Member pending = Member.builder()
+            .rlnm("홍길동")
+            .brdt(LocalDate.of(1997, 5, 14))
+            .sttsCd(MemberStatus.PENDING)
+            .crtDt(FIXED_NOW)
+            .build();
+        ReflectionTestUtils.setField(pending, "sn", 77L);
+
+        when(signupReservationRepository.findCompletedSignup(signupId)).thenReturn(Optional.empty());
+        when(signupReservationRepository.findReservation(signupId)).thenReturn(Optional.of(reservation));
+        when(signupReservationRepository.findTermsAgreement(signupId)).thenReturn(Optional.of(agreed));
+        when(identityVerificationTicketRepository.findSignupTicket(signupId)).thenReturn(Optional.of(ticket));
+        when(identityVerificationService.verifyForSignup(ivId)).thenReturn(verified);
+        when(identityVerificationTicketRepository.acquireSignupCompletionLock(eq(signupId), eq(ivId), anyString(), any()))
+            .thenReturn(SignupCompletionLockResult.ACQUIRED);
+        when(piiCryptoService.hashCi("raw-ci")).thenReturn("ci-hash");
+        when(piiCryptoService.hashPhone("01012345678")).thenReturn("phone-hash");
+        when(piiCryptoService.encryptPhone("01012345678")).thenReturn(new byte[] {1, 2, 3});
+        when(signupPersistenceService.confirmPendingMember(eq(reservation), eq(agreed), eq(verified), eq("ci-hash"), eq("phone-hash"), any(), eq(FIXED_NOW), eq(Duration.ofDays(7))))
+            .thenReturn(new ConfirmedSignup(77L, FIXED_NOW, null));
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(77L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(true);
+        when(identityVerificationTicketRepository.isSignupCompletionLockHeldBy(eq(signupId), anyString()))
+            .thenReturn(true);
+        when(memberRepository.findById(77L)).thenReturn(Optional.of(pending));
+        when(jwtTokenIssuer.issueOnboardingTokens(eq(77L), anyString(), eq(FIXED_NOW), eq(FIXED_NOW.plus(Duration.ofMinutes(15))), eq(pendingExpiresAt)))
+            .thenReturn(onboardingPair);
+        when(jwtTokenIssuer.hashRefreshToken("onboarding.rt")).thenReturn("hashed-onboarding-rt");
+        when(memberSessionRepository.saveOnboardingSessionIfNotUser(eq(77L), anyString(), eq("hashed-onboarding-rt"), eq(pendingExpiresAt), eq(FIXED_NOW)))
+            .thenReturn(false);
+
+        assertThatThrownBy(() -> signupService.completeIdentityVerification(signupId, new SignupIdentityRequest(ivId)))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+
+        verify(memberSessionRepository).releaseMemberLifecycleLock(eq(77L), anyString());
+        verify(identityVerificationTicketRepository).releaseSignupCompletionLock(eq(signupId), anyString());
     }
 
     @Test
@@ -676,6 +827,8 @@ class SignupServiceTest {
         when(piiCryptoService.encryptPhone("01012345678")).thenReturn(new byte[] {1, 2, 3});
         when(signupPersistenceService.confirmPendingMember(eq(reservation), eq(agreed), eq(verified), eq("ci-hash"), eq("phone-hash"), any(), eq(FIXED_NOW), eq(Duration.ofDays(7))))
             .thenReturn(new ConfirmedSignup(77L, FIXED_NOW, null));
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(77L), anyString(), eq(Duration.ofSeconds(15))))
+            .thenReturn(true);
         when(identityVerificationTicketRepository.isSignupCompletionLockHeldBy(eq(signupId), anyString()))
             .thenReturn(false);
 
@@ -684,7 +837,8 @@ class SignupServiceTest {
             .extracting("errorCode")
             .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE);
 
-        verifyNoInteractions(memberSessionRepository);
+        verify(memberSessionRepository, never()).saveOnboardingSessionIfNotUser(any(), any(), any(), any(), any());
+        verify(memberSessionRepository).releaseMemberLifecycleLock(eq(77L), anyString());
         verify(identityVerificationTicketRepository).releaseSignupCompletionLock(eq(signupId), anyString());
     }
 

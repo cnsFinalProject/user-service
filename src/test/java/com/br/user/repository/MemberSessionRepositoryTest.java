@@ -1,0 +1,106 @@
+package com.br.user.repository;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.core.HashOperations;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+
+@ExtendWith(MockitoExtension.class)
+@DisplayName("Valkey 회원 세션 저장소 CAS 승격 및 생애주기 락 단위 테스트")
+class MemberSessionRepositoryTest {
+
+    private static final Instant NOW = Instant.parse("2026-12-22T08:00:00Z");
+
+    @Mock
+    private StringRedisTemplate stringRedisTemplate;
+
+    @Mock
+    private HashOperations<String, Object, Object> hashOperations;
+
+    @Mock
+    private ValueOperations<String, String> valueOperations;
+
+    private MemberSessionRepository repository;
+
+    @BeforeEach
+    void setUp() {
+        repository = new MemberSessionRepository(stringRedisTemplate);
+    }
+
+    @Test
+    void 현재_세션의_sid와_tokenType을_HMGET으로_원자_조회해_ONBOARDING_활성_여부를_판정한다() {
+        when(stringRedisTemplate.opsForHash()).thenReturn(hashOperations);
+        when(hashOperations.multiGet("session:10", List.of("sid", "tokenType")))
+            .thenReturn(List.of("sid-old", "ONBOARDING"));
+
+        assertThat(repository.isOnboardingSessionActive(10L, "sid-old")).isTrue();
+        assertThat(repository.isOnboardingSessionActive(10L, "sid-other")).isFalse();
+    }
+
+    @Test
+    void 기존_USER_세션이_있으면_ONBOARDING_저장_Lua가_덮어쓰지_않고_false를_반환한다() {
+        Instant expiresAt = NOW.plus(Duration.ofDays(7));
+        when(stringRedisTemplate.execute(
+            eq(MemberSessionRepository.SAVE_ONBOARDING_IF_NOT_USER_SCRIPT),
+            eq(List.of("session:10")),
+            eq("sid-onb"),
+            eq("rt-hash-onb"),
+            eq(String.valueOf(expiresAt.toEpochMilli()))
+        )).thenReturn(1L, 0L);
+
+        assertThat(repository.saveOnboardingSessionIfNotUser(10L, "sid-onb", "rt-hash-onb", expiresAt, NOW))
+            .isTrue();
+        assertThat(repository.saveOnboardingSessionIfNotUser(10L, "sid-onb", "rt-hash-onb", expiresAt, NOW))
+            .isFalse();
+    }
+
+    @Test
+    void 기존_ONBOARDING_sid가_일치할_때만_USER_세션으로_원자_승격한다() {
+        Instant expiresAt = NOW.plus(Duration.ofDays(14));
+        when(stringRedisTemplate.execute(
+            eq(MemberSessionRepository.PROMOTE_ONBOARDING_TO_USER_SCRIPT),
+            eq(List.of("session:10")),
+            eq("sid-old"),
+            eq("sid-new"),
+            eq("rt-hash-new"),
+            eq(String.valueOf(expiresAt.toEpochMilli()))
+        )).thenReturn(1L, 0L);
+
+        assertThat(repository.promoteOnboardingToUser(10L, "sid-old", "sid-new", "rt-hash-new", expiresAt, NOW))
+            .isTrue();
+        assertThat(repository.promoteOnboardingToUser(10L, "sid-old", "sid-new", "rt-hash-new", expiresAt, NOW))
+            .isFalse();
+    }
+
+    @Test
+    void 회원_생애주기_분산_락은_토큰_기반으로_획득_확인_해제한다() {
+        Duration ttl = Duration.ofSeconds(15);
+        when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.setIfAbsent("member:lifecycle:lock:10", "tok-1", ttl)).thenReturn(true, false);
+        when(valueOperations.get("member:lifecycle:lock:10")).thenReturn("tok-1");
+        when(stringRedisTemplate.execute(
+            eq(MemberSessionRepository.RELEASE_MEMBER_LIFECYCLE_LOCK_SCRIPT),
+            eq(List.of("member:lifecycle:lock:10")),
+            eq("tok-1")
+        )).thenReturn(1L, 0L);
+
+        assertThat(repository.acquireMemberLifecycleLock(10L, "tok-1", ttl)).isTrue();
+        assertThat(repository.acquireMemberLifecycleLock(10L, "tok-1", ttl)).isFalse();
+        assertThat(repository.isMemberLifecycleLockHeldBy(10L, "tok-1")).isTrue();
+        assertThat(repository.isMemberLifecycleLockHeldBy(10L, "tok-other")).isFalse();
+        assertThat(repository.releaseMemberLifecycleLock(10L, "tok-1")).isTrue();
+        assertThat(repository.releaseMemberLifecycleLock(10L, "tok-1")).isFalse();
+    }
+}

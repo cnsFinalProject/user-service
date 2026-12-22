@@ -3,6 +3,7 @@ package com.br.user.client;
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -17,6 +18,11 @@ public class UnconfiguredTradeAccountClient implements TradeAccountClient {
 
     @Override
     public List<TradeAccountCandidate> listAccountCandidates(Long memberSn) {
+        throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+    }
+
+    @Override
+    public Optional<ResolvedPrimaryAccount> resolveAccountForPrimary(Long memberSn, String candidateId) {
         throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
     }
 }
