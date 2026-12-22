@@ -214,7 +214,7 @@ public class SignupService {
         // 0단계: 이전 완료 응답 유실 후 동일 가입 요청으로 '다시 확인하기' 재시도 시 복구
         Optional<CompletedSignupRecord> completed = signupReservationRepository.findCompletedSignup(validSignupId);
         if (completed.isPresent()) {
-            return recoverCompletedSignup(completed.get(), requestedVerificationId);
+            return recoverCompletedSignup(validSignupId, completed.get(), requestedVerificationId);
         }
 
         // 1단계: 가입 예약 · 약관 동의 · 발급 티켓 일치 사전 확인 (소비 전 조회만 수행)
@@ -279,11 +279,10 @@ public class SignupService {
             );
 
             // 6단계: 발급 직전 시각 기준 절대 PENDING 만료 시각(memberCreatedAt + 7일) 검증
-            // 기한이 이미 지났거나 유효한 JWT(1초 이상)를 발급할 수 없으면 1회 재판정(만료 처리 후 신규 진행)
+            // 이미 실제 만료된 경우에만 실제 현재 시각(issueNow)으로 1회 재판정하고, 1초 미만 임박 시 조기 만료 없이 거절한다.
             Instant issueNow = Instant.now(clock);
             Instant pendingExpiresAt = confirmed.memberCreatedAt().plus(PENDING_EXPIRATION);
-            if (Duration.between(issueNow, pendingExpiresAt).compareTo(MIN_VALID_TOKEN_TTL) < 0) {
-                Instant expirationReferenceNow = pendingExpiresAt.isAfter(issueNow) ? pendingExpiresAt : issueNow;
+            if (!pendingExpiresAt.isAfter(issueNow)) {
                 confirmed = confirmWithConflictResolution(
                     validSignupId,
                     requestedVerificationId,
@@ -293,13 +292,13 @@ public class SignupService {
                     ciHash,
                     phoneHash,
                     phoneEnc,
-                    expirationReferenceNow
+                    issueNow
                 );
                 issueNow = Instant.now(clock);
                 pendingExpiresAt = confirmed.memberCreatedAt().plus(PENDING_EXPIRATION);
-                if (Duration.between(issueNow, pendingExpiresAt).compareTo(MIN_VALID_TOKEN_TTL) < 0) {
-                    throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
-                }
+            }
+            if (Duration.between(issueNow, pendingExpiresAt).compareTo(MIN_VALID_TOKEN_TTL) < 0) {
+                throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
             }
 
             // 7단계: DB 커밋 후 ONBOARDING 세션 저장 → 단기 복구 키 저장 → 가입 예약·티켓 정리
@@ -377,6 +376,7 @@ public class SignupService {
     }
 
     private SignupIdentityResponse recoverCompletedSignup(
+        String signupId,
         CompletedSignupRecord completed,
         String requestedVerificationId
     ) {
@@ -394,6 +394,12 @@ public class SignupService {
 
         String decryptedPhone = piiCryptoService.decryptPhone(member.getTelnoEnc());
         TokenPair onboardingTokens = issueAndSaveOnboardingSession(member.getSn(), issueNow, pendingExpiresAt);
+
+        // 이전 완료 직후 정리 단계만 실패해 남아 있을 수 있는 예약·티켓을 멱등하게 정리한다.
+        signupReservationRepository.findReservation(signupId).ifPresent(remaining -> {
+            identityVerificationTicketRepository.consumeSignupTicket(signupId, requestedVerificationId);
+            signupReservationRepository.releaseReservation(signupId, remaining.loginId());
+        });
 
         return new SignupIdentityResponse(
             "PENDING",

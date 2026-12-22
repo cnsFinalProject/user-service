@@ -232,8 +232,11 @@ class SignupPersistenceServiceTest {
             "ci-hash-new", "phone-hash-1", new byte[] {1}, NOW, PENDING_EXPIRATION
         ))
             .isInstanceOf(BusinessException.class)
-            .extracting("errorCode")
-            .isEqualTo(UserErrorCode.DUPLICATE_IDENTITY);
+            .satisfies(ex -> {
+                BusinessException be = (BusinessException) ex;
+                assertThat(be.getErrorCode()).isEqualTo(UserErrorCode.DUPLICATE_IDENTITY);
+                assertThat(be.getDetails()).doesNotContainKey("maskedLoginId");
+            });
     }
 
     @Test
@@ -269,17 +272,22 @@ class SignupPersistenceServiceTest {
     }
 
     @Test
-    void 동일_CI의_7일_경과_PENDING이_DB_자동_삭제로_이미_제거된_경우_신규_가입을_진행한다() {
+    void 동일_CI의_7일_경과_PENDING이_이미_EXPIRED로_전환된_경우_신규_가입을_진행한다() {
         Member expiredPending = Member.builder()
             .sttsCd(MemberStatus.PENDING)
             .crtDt(NOW.minus(Duration.ofDays(8)))
             .build();
         ReflectionTestUtils.setField(expiredPending, "sn", 34L);
+        Member alreadyExpired = Member.builder()
+            .sttsCd(MemberStatus.EXPIRED)
+            .crtDt(NOW.minus(Duration.ofDays(8)))
+            .build();
+        ReflectionTestUtils.setField(alreadyExpired, "sn", 34L);
 
         when(memberRepository.findByCiHash("ci-hash-1")).thenReturn(Optional.of(expiredPending));
         when(memberRepository.expirePendingIfEligible(eq(34L), eq(NOW.minus(PENDING_EXPIRATION)), eq(NOW)))
             .thenReturn(0);
-        when(memberRepository.findById(34L)).thenReturn(Optional.empty());
+        when(memberRepository.findById(34L)).thenReturn(Optional.of(alreadyExpired));
         when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
         when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.empty());
         when(memberRepository.saveAndFlush(any(Member.class))).thenAnswer(inv -> {

@@ -665,7 +665,7 @@ class SignupServiceTest {
     }
 
     @Test
-    void PENDING_잔여_기한이_500ms_미만으로_임박하면_1분으로_늘리지_않고_만료_재판정해_신규_확정한다() {
+    void PENDING_잔여_기한이_1초_미만으로_임박하면_조기_만료나_토큰_연장_없이_410_SIGNUP_EXPIRED를_던진다() {
         String signupId = "11111111-2222-3333-4444-555555555555";
         String ivId = "iv_11112222333344445555666677778888";
         SignupReservation reservation = new SignupReservation("baro2026", "$2a$10$hash", "rt-hash", FIXED_NOW.plus(Duration.ofMinutes(20)));
@@ -673,9 +673,6 @@ class SignupServiceTest {
         IdentityVerificationTicket ticket = new IdentityVerificationTicket(ivId, IdentityVerificationPurpose.SIGNUP, signupId, FIXED_NOW.minusSeconds(10));
         VerifiedIdentity verified = new VerifiedIdentity(ivId, "raw-ci", "홍길동", LocalDate.of(1997, 5, 14), "01012345678", FIXED_NOW.minusSeconds(2));
         Instant almostExpiredCreatedAt = FIXED_NOW.minus(Duration.ofDays(7)).plusMillis(500);
-        Instant expirationRefNow = almostExpiredCreatedAt.plus(Duration.ofDays(7));
-        Instant newPendingExpiresAt = FIXED_NOW.plus(Duration.ofDays(7));
-        TokenPair freshPair = new TokenPair("fresh.jwt", FIXED_NOW.plus(Duration.ofMinutes(15)), "fresh.rt", newPendingExpiresAt);
 
         when(signupReservationRepository.findCompletedSignup(signupId)).thenReturn(Optional.empty());
         when(signupReservationRepository.findReservation(signupId)).thenReturn(Optional.of(reservation));
@@ -689,17 +686,14 @@ class SignupServiceTest {
         when(piiCryptoService.encryptPhone("01012345678")).thenReturn(new byte[] {1, 2, 3});
         when(signupPersistenceService.confirmPendingMember(eq(reservation), eq(agreed), eq(verified), eq("ci-hash"), eq("phone-hash"), any(), eq(FIXED_NOW), eq(Duration.ofDays(7))))
             .thenReturn(new ConfirmedSignup(22L, almostExpiredCreatedAt, "oldlogin"));
-        when(signupPersistenceService.confirmPendingMember(eq(reservation), eq(agreed), eq(verified), eq("ci-hash"), eq("phone-hash"), any(), eq(expirationRefNow), eq(Duration.ofDays(7))))
-            .thenReturn(new ConfirmedSignup(99L, FIXED_NOW, null));
-        when(jwtTokenIssuer.issueOnboardingTokens(eq(99L), anyString(), eq(FIXED_NOW), eq(FIXED_NOW.plus(Duration.ofMinutes(15))), eq(newPendingExpiresAt)))
-            .thenReturn(freshPair);
-        when(jwtTokenIssuer.hashRefreshToken("fresh.rt")).thenReturn("hashed-fresh-rt");
 
-        SignupIdentityResponse response = signupService.completeIdentityVerification(signupId, new SignupIdentityRequest(ivId));
+        assertThatThrownBy(() -> signupService.completeIdentityVerification(signupId, new SignupIdentityRequest(ivId)))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(UserErrorCode.SIGNUP_EXPIRED);
 
-        assertThat(response.resumeLoginId()).isNull();
-        assertThat(response.tokens()).isEqualTo(freshPair);
-        verify(memberSessionRepository).saveSession(eq(99L), anyString(), eq("hashed-fresh-rt"), eq("ONBOARDING"), eq(newPendingExpiresAt), eq(FIXED_NOW));
+        verifyNoInteractions(memberSessionRepository);
+        verify(identityVerificationTicketRepository).releaseSignupCompletionLock(eq(signupId), anyString());
     }
 
     @Test

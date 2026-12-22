@@ -84,8 +84,11 @@ public class SignupPersistenceService {
             if (owner.isPresent() && owner.get().isPendingExpired(pendingCutoff)) {
                 int expired = memberRepository.expirePendingIfEligible(ownerSn, pendingCutoff, now);
                 if (expired == 0) {
-                    if (memberRepository.findById(ownerSn).isPresent()
-                        || memberCredentialRepository.findByLgnId(reservation.loginId()).isPresent()) {
+                    Member reloadedOwner = memberRepository.findById(ownerSn).orElse(null);
+                    if (reloadedOwner == null || reloadedOwner.getSttsCd() == MemberStatus.EXPIRED) {
+                        memberCredentialRepository.deleteByMbrSn(ownerSn);
+                        memberCredentialRepository.flush();
+                    } else {
                         throw new BusinessException(UserErrorCode.LOGIN_ID_TAKEN);
                     }
                 } else {
@@ -97,14 +100,14 @@ public class SignupPersistenceService {
             }
         }
 
-        // 2-1단계: 전화번호 해시 점유 재확인 (7일 경과 PENDING은 만료 처리 후 해제)
+        // 2-1단계: 전화번호 해시 점유 재확인 (7일 경과 PENDING은 만료 처리 후 해제, 다른 CI에는 maskedLoginId 미노출)
         Optional<Member> existingByPhone = memberRepository.findByTelnoHash(phoneHash);
         if (existingByPhone.isPresent()) {
             Member phoneOwner = existingByPhone.get();
             if (phoneOwner.isPendingExpired(pendingCutoff)) {
                 expirePendingOrThrowDuplicate(phoneOwner.getSn(), pendingCutoff, now);
             } else {
-                throw duplicateIdentityException(phoneOwner);
+                throw new BusinessException(UserErrorCode.DUPLICATE_IDENTITY);
             }
         }
 
@@ -184,7 +187,7 @@ public class SignupPersistenceService {
         }
         Optional<Member> existingByPhone = memberRepository.findByTelnoHash(phoneHash);
         if (existingByPhone.isPresent()) {
-            throw duplicateIdentityException(existingByPhone.get());
+            throw new BusinessException(UserErrorCode.DUPLICATE_IDENTITY);
         }
         throw new BusinessException(UserErrorCode.DUPLICATE_IDENTITY);
     }
