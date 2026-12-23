@@ -58,42 +58,52 @@ class AuthServiceTest {
     }
 
     @Test
-    void 정상_로그인시_시도_선점_후_카운터를_초기화하고_공통_세션_발급으로_위임한다() {
-        MemberCredential credential = MemberCredential.builder()
-            .mbrSn(10L)
-            .certTypeCd(CredentialType.LOCAL)
-            .lgnId("baro2026")
-            .pswdHash("bcrypt-hash")
-            .build();
-        ReflectionTestUtils.setField(credential, "sn", 99L);
+    void 정상_로그인시_자격증명_ID_기준으로_선점하고_성공_후_카운터를_초기화한다() {
+        MemberCredential credential = buildCredential(99L, 10L, "baro2026");
 
         TokenPair pair = new TokenPair("at", Instant.now().plusSeconds(900), "rt", Instant.now().plusSeconds(86400));
         LoginResponse expected = new LoginResponse(pair, "ACTIVE", "NONE", false);
 
-        when(piiCryptoService.hmacSha256Hex("baro2026")).thenReturn("hmac-id");
-        when(loginFailureRepository.reserveAttempt("hmac-id", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW))
-            .thenReturn(1L);
         when(memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, "baro2026"))
             .thenReturn(Optional.of(credential));
+        when(loginFailureRepository.reserveAttempt("cred:99", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW))
+            .thenReturn(1L);
         when(passwordEncoder.matches("password1!", "bcrypt-hash")).thenReturn(true);
         when(loginSessionService.issueSession(10L, 99L, "dev-1", true)).thenReturn(expected);
 
         LoginResponse response = authService.login(new LoginRequest("  baro2026  ", "password1!"), "dev-1");
 
         assertThat(response).isEqualTo(expected);
-        verify(loginFailureRepository).clearFailures("hmac-id");
+        verify(loginFailureRepository).clearFailures("cred:99");
         verify(loginSessionService).issueSession(10L, 99L, "dev-1", true);
     }
 
     @Test
-    void 미존재_아이디도_더미_BCrypt_검증_후_401_LOGIN_FAILED를_던진다() {
-        when(piiCryptoService.hmacSha256Hex("unknown")).thenReturn("hmac-unknown");
-        when(loginFailureRepository.reserveAttempt("hmac-unknown", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW))
-            .thenReturn(1L);
-        when(memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, "unknown"))
-            .thenReturn(Optional.empty());
+    void 대소문자가_다른_입력이라도_같은_자격증명_ID_카운터를_공유한다() {
+        MemberCredential credential = buildCredential(99L, 10L, "baro2026");
+        when(memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, "BARO2026"))
+            .thenReturn(Optional.of(credential));
+        when(loginFailureRepository.reserveAttempt("cred:99", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW))
+            .thenReturn(2L);
+        when(passwordEncoder.matches("wrong!", "bcrypt-hash")).thenReturn(false);
 
-        assertThatThrownBy(() -> authService.login(new LoginRequest("unknown", "password1!"), "dev-1"))
+        assertThatThrownBy(() -> authService.login(new LoginRequest("BARO2026", "wrong!"), "dev-1"))
+            .isInstanceOf(BusinessException.class)
+            .extracting(e -> ((BusinessException) e).getErrorCode())
+            .isEqualTo(UserErrorCode.LOGIN_FAILED);
+
+        verify(loginFailureRepository).reserveAttempt("cred:99", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW);
+    }
+
+    @Test
+    void 미존재_아이디도_소문자_HMAC_카운터와_더미_BCrypt_검증_후_401_LOGIN_FAILED를_던진다() {
+        when(memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, "Unknown"))
+            .thenReturn(Optional.empty());
+        when(piiCryptoService.hmacSha256Hex("unknown")).thenReturn("hmac-unknown");
+        when(loginFailureRepository.reserveAttempt("id:hmac-unknown", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW))
+            .thenReturn(1L);
+
+        assertThatThrownBy(() -> authService.login(new LoginRequest("Unknown", "password1!"), "dev-1"))
             .isInstanceOf(BusinessException.class)
             .extracting(e -> ((BusinessException) e).getErrorCode())
             .isEqualTo(UserErrorCode.LOGIN_FAILED);
@@ -104,17 +114,11 @@ class AuthServiceTest {
 
     @Test
     void 다섯번째_시도에서_비밀번호가_틀리면_429_RATE_LIMITED를_던진다() {
-        MemberCredential credential = MemberCredential.builder()
-            .mbrSn(10L)
-            .certTypeCd(CredentialType.LOCAL)
-            .lgnId("baro2026")
-            .pswdHash("bcrypt-hash")
-            .build();
-        when(piiCryptoService.hmacSha256Hex("baro2026")).thenReturn("hmac-id");
-        when(loginFailureRepository.reserveAttempt("hmac-id", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW))
-            .thenReturn(5L);
+        MemberCredential credential = buildCredential(99L, 10L, "baro2026");
         when(memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, "baro2026"))
             .thenReturn(Optional.of(credential));
+        when(loginFailureRepository.reserveAttempt("cred:99", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW))
+            .thenReturn(5L);
         when(passwordEncoder.matches("wrong!", "bcrypt-hash")).thenReturn(false);
 
         assertThatThrownBy(() -> authService.login(new LoginRequest("baro2026", "wrong!"), "dev-1"))
@@ -124,9 +128,11 @@ class AuthServiceTest {
     }
 
     @Test
-    void 이미_실패_임계치에_도달한_계정은_DB와_BCrypt_호출_없이_즉시_429_RATE_LIMITED로_차단한다() {
-        when(piiCryptoService.hmacSha256Hex("baro2026")).thenReturn("hmac-id");
-        when(loginFailureRepository.reserveAttempt("hmac-id", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW))
+    void 이미_실패_임계치에_도달한_계정은_BCrypt_호출_없이_즉시_429_RATE_LIMITED로_차단한다() {
+        MemberCredential credential = buildCredential(99L, 10L, "baro2026");
+        when(memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, "baro2026"))
+            .thenReturn(Optional.of(credential));
+        when(loginFailureRepository.reserveAttempt("cred:99", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW))
             .thenReturn(-1L);
 
         assertThatThrownBy(() -> authService.login(new LoginRequest("baro2026", "password1!"), "dev-1"))
@@ -134,24 +140,17 @@ class AuthServiceTest {
             .extracting(e -> ((BusinessException) e).getErrorCode())
             .isEqualTo(CommonErrorCode.RATE_LIMITED);
 
-        verify(memberCredentialRepository, never()).findByCertTypeCdAndLgnId(any(), any());
         verify(passwordEncoder, never()).matches(any(), any());
     }
 
     @Test
     void UTF8_72바이트를_초과하는_비밀번호는_BCrypt_호출_없이_실패_처리한다() {
-        MemberCredential credential = MemberCredential.builder()
-            .mbrSn(10L)
-            .certTypeCd(CredentialType.LOCAL)
-            .lgnId("baro2026")
-            .pswdHash("bcrypt-hash")
-            .build();
+        MemberCredential credential = buildCredential(99L, 10L, "baro2026");
         String over72Bytes = "a".repeat(73);
-        when(piiCryptoService.hmacSha256Hex("baro2026")).thenReturn("hmac-id");
-        when(loginFailureRepository.reserveAttempt("hmac-id", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW))
-            .thenReturn(1L);
         when(memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, "baro2026"))
             .thenReturn(Optional.of(credential));
+        when(loginFailureRepository.reserveAttempt("cred:99", AuthService.MAX_LOGIN_FAILURES, AuthService.LOGIN_FAILURE_WINDOW))
+            .thenReturn(1L);
 
         assertThatThrownBy(() -> authService.login(new LoginRequest("baro2026", over72Bytes), "dev-1"))
             .isInstanceOf(BusinessException.class)
@@ -159,5 +158,16 @@ class AuthServiceTest {
             .isEqualTo(UserErrorCode.LOGIN_FAILED);
 
         verify(passwordEncoder, never()).matches(any(), any());
+    }
+
+    private static MemberCredential buildCredential(Long sn, Long mbrSn, String loginId) {
+        MemberCredential credential = MemberCredential.builder()
+            .mbrSn(mbrSn)
+            .certTypeCd(CredentialType.LOCAL)
+            .lgnId(loginId)
+            .pswdHash("bcrypt-hash")
+            .build();
+        ReflectionTestUtils.setField(credential, "sn", sn);
+        return credential;
     }
 }

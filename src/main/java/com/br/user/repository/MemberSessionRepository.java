@@ -370,7 +370,7 @@ public class MemberSessionRepository {
         }
         String stripped = rawDeviceId.strip();
         return stripped.length() > MAX_DEVICE_ID_LENGTH
-            ? stripped.substring(0, MAX_DEVICE_ID_LENGTH)
+            ? stripped.substring(0, MAX_DEVICE_ID_LENGTH).stripTrailing()
             : stripped;
     }
 

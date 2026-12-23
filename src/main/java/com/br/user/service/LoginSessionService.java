@@ -185,6 +185,9 @@ public class LoginSessionService {
 
             // Valkey 기존 sid 조건부(CAS) + USER 비덮어쓰기 원자 교체 (DB 갱신 전에 확정해 503 시 last_lgn_dt 오염 방지)
             Instant commitNow = Instant.now(clock);
+            if (!tokens.refreshTokenExpiresAt().isAfter(commitNow)) {
+                throw new BusinessException(UserErrorCode.SIGNUP_EXPIRED);
+            }
             final long replaceResult;
             try {
                 replaceResult = memberSessionRepository.replaceSessionCas(

@@ -240,6 +240,59 @@ class LoginSessionServiceTest {
         verify(memberSessionRepository).releaseMemberLifecycleLock(eq(10L), anyString());
     }
 
+    @Test
+    void 저장_직전_시각이_PENDING_만료에_도달하면_500이_아닌_410_SIGNUP_EXPIRED를_던지고_락을_해제한다() {
+        Instant initialNow = NOW;
+        Instant createdAt = initialNow.minus(Duration.ofDays(7)).plusSeconds(2);
+        Instant pendingExpiresAt = createdAt.plus(Duration.ofDays(7));
+        Member member = buildMember(10L, MemberStatus.PENDING, createdAt);
+        TokenPair tokens = new TokenPair("onb-at", pendingExpiresAt, "onb-rt", pendingExpiresAt);
+
+        Clock advancingClock = new Clock() {
+            private int calls = 0;
+
+            @Override
+            public ZoneOffset getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(java.time.ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return calls++ == 0 ? initialNow : initialNow.plusSeconds(2);
+            }
+        };
+
+        LoginSessionService advancingService = new LoginSessionService(
+            memberRepository,
+            memberSessionRepository,
+            loginPersistenceService,
+            jwtTokenIssuer,
+            sessionReplacedEventPublisher,
+            advancingClock
+        );
+
+        when(memberSessionRepository.acquireMemberLifecycleLock(eq(10L), anyString(), any())).thenReturn(true);
+        when(memberRepository.findById(10L)).thenReturn(Optional.of(member));
+        when(jwtTokenIssuer.issueOnboardingTokens(eq(10L), anyString(), eq(initialNow), eq(pendingExpiresAt), eq(pendingExpiresAt)))
+            .thenReturn(tokens);
+        when(jwtTokenIssuer.hashRefreshToken("onb-rt")).thenReturn("onb-rt-hash");
+        when(memberSessionRepository.findSession(10L)).thenReturn(Optional.empty());
+        when(memberSessionRepository.isMemberLifecycleLockHeldBy(eq(10L), anyString())).thenReturn(true);
+
+        assertThatThrownBy(() -> advancingService.issueSession(10L, 99L, "device-A", true))
+            .isInstanceOf(BusinessException.class)
+            .extracting(e -> ((BusinessException) e).getErrorCode())
+            .isEqualTo(UserErrorCode.SIGNUP_EXPIRED);
+
+        verify(memberSessionRepository, never()).replaceSessionCas(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(memberSessionRepository).releaseMemberLifecycleLock(eq(10L), anyString());
+    }
+
     private static Member buildMember(Long sn, MemberStatus status, Instant createdAt) {
         Member member = Member.builder()
             .rlnm("홍길동")

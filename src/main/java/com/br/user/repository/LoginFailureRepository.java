@@ -21,10 +21,11 @@ public class LoginFailureRepository {
     private static final String KEY_PREFIX = "login:fail:";
 
     /**
-     * 현재 실패 횟수가 maxFailures 미만일 때만 1 증가시키고 TTL을 원자 설정한다.
+     * 현재 실패 횟수가 maxFailures 미만일 때만 1 증가시키고, 15분 고정 윈도우 기준으로
+     * 최초 증가(또는 TTL 누락) 시에만 TTL을 원자 설정한다.
      * 이미 임계치 이상이면 증가 없이 -1을 반환해 즉시 429 차단한다.
      *
-     * KEYS: [1] login:fail:{hmac}
+     * KEYS: [1] login:fail:{subjectKey}
      * ARGV: [1] maxFailures, [2] windowTtlMillis
      * 반환: 증가 후 시도 횟수(1..maxFailures), 이미 임계치 초과 시 -1
      */
@@ -36,7 +37,9 @@ public class LoginFailureRepository {
             return -1
         end
         local next = redis.call('incr', KEYS[1])
-        redis.call('pexpire', KEYS[1], tonumber(ARGV[2]))
+        if next == 1 or redis.call('pttl', KEYS[1]) < 0 then
+            redis.call('pexpire', KEYS[1], tonumber(ARGV[2]))
+        end
         return next
         """,
         Long.class

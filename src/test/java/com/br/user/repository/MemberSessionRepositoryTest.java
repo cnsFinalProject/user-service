@@ -141,4 +141,14 @@ class MemberSessionRepositoryTest {
         assertThat(repository.replaceSessionCas(10L, "sid-prev", "sid-new", "rt-hash-new", "USER", "dev-b", expiresAt, NOW))
             .isEqualTo(-1L);
     }
+
+    @Test
+    void 기기_ID_정규화는_128자_절단_후_끝_공백을_제거해_반복_적용해도_동일한_값을_반환한다() {
+        String raw = "a".repeat(127) + " b";
+        String once = MemberSessionRepository.normalizeDeviceId(raw);
+        String twice = MemberSessionRepository.normalizeDeviceId(once);
+
+        assertThat(once).isEqualTo("a".repeat(127));
+        assertThat(twice).isEqualTo(once);
+    }
 }
