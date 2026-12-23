@@ -23,7 +23,10 @@ public enum UserErrorCode implements ErrorCode {
     PIN_CONFIRM_MISMATCH(HttpStatus.UNPROCESSABLE_CONTENT, "PIN과 PIN 확인이 일치하지 않아요."),
     ACCOUNT_NOT_CANDIDATE(HttpStatus.UNPROCESSABLE_CONTENT, "선택할 수 없는 계좌예요. 계좌 목록을 다시 확인해 주세요."),
     ACCOUNT_OWNER_MISMATCH(HttpStatus.UNPROCESSABLE_CONTENT, "본인 명의 계좌만 주계좌로 등록할 수 있어요."),
-    CONSENT_REQUIRED(HttpStatus.UNPROCESSABLE_CONTENT, "오픈뱅킹 필수 약관에 모두 동의해 주세요.");
+    CONSENT_REQUIRED(HttpStatus.UNPROCESSABLE_CONTENT, "오픈뱅킹 필수 약관에 모두 동의해 주세요."),
+    LOGIN_FAILED(HttpStatus.UNAUTHORIZED, "아이디나 비밀번호가 맞지 않아요."),
+    ACCOUNT_WITHDRAWN(HttpStatus.FORBIDDEN, "탈퇴한 계정이에요."),
+    ACCOUNT_SUSPENDED(HttpStatus.FORBIDDEN, "이용이 제한된 계정이에요. 고객센터에 문의해 주세요.");
 
     private final HttpStatus status;
     private final String message;

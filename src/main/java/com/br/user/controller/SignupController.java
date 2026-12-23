@@ -80,8 +80,11 @@ public class SignupController {
     @PostMapping("/me/identity")
     public SignupIdentityResponse completeIdentityVerification(
         @RequestHeader(value = "X-Signup-Id", required = false) String signupId,
+        @RequestHeader(value = "X-Device-Id", required = false) String deviceId,
         @Valid @RequestBody SignupIdentityRequest request
     ) {
-        return signupService.completeIdentityVerification(signupId, request);
+        return deviceId == null
+            ? signupService.completeIdentityVerification(signupId, request)
+            : signupService.completeIdentityVerification(signupId, deviceId, request);
     }
 }

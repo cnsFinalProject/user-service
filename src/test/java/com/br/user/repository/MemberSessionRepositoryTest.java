@@ -57,7 +57,8 @@ class MemberSessionRepositoryTest {
             eq(List.of("session:10")),
             eq("sid-onb"),
             eq("rt-hash-onb"),
-            eq(String.valueOf(expiresAt.toEpochMilli()))
+            eq(String.valueOf(expiresAt.toEpochMilli())),
+            eq("")
         )).thenReturn(1L, 0L);
 
         assertThat(repository.saveOnboardingSessionIfNotUser(10L, "sid-onb", "rt-hash-onb", expiresAt, NOW))
@@ -75,7 +76,8 @@ class MemberSessionRepositoryTest {
             eq("sid-old"),
             eq("sid-new"),
             eq("rt-hash-new"),
-            eq(String.valueOf(expiresAt.toEpochMilli()))
+            eq(String.valueOf(expiresAt.toEpochMilli())),
+            eq("")
         )).thenReturn(1L, 0L);
 
         assertThat(repository.promoteOnboardingToUser(10L, "sid-old", "sid-new", "rt-hash-new", expiresAt, NOW))
@@ -102,5 +104,41 @@ class MemberSessionRepositoryTest {
         assertThat(repository.isMemberLifecycleLockHeldBy(10L, "tok-other")).isFalse();
         assertThat(repository.releaseMemberLifecycleLock(10L, "tok-1")).isTrue();
         assertThat(repository.releaseMemberLifecycleLock(10L, "tok-1")).isFalse();
+    }
+
+    @Test
+    void 현재_세션_스냅샷을_HMGET으로_원자_조회한다() {
+        when(stringRedisTemplate.opsForHash()).thenReturn(hashOperations);
+        when(hashOperations.multiGet("session:10", List.of("sid", "tokenType", "deviceId")))
+            .thenReturn(List.of("sid-1", "USER", "dev-a"));
+
+        var snapshot = repository.findSession(10L);
+
+        assertThat(snapshot).isPresent();
+        assertThat(snapshot.get().sid()).isEqualTo("sid-1");
+        assertThat(snapshot.get().tokenType()).isEqualTo("USER");
+        assertThat(snapshot.get().deviceId()).isEqualTo("dev-a");
+    }
+
+    @Test
+    void 로그인_세션_조건부_교체_Lua는_예상_이전_sid와_deviceId를_전달해_결과를_반환한다() {
+        Instant expiresAt = NOW.plus(Duration.ofDays(14));
+        when(stringRedisTemplate.execute(
+            eq(MemberSessionRepository.REPLACE_SESSION_CAS_SCRIPT),
+            eq(List.of("session:10")),
+            eq("sid-prev"),
+            eq("sid-new"),
+            eq("rt-hash-new"),
+            eq("USER"),
+            eq("dev-b"),
+            eq(String.valueOf(expiresAt.toEpochMilli()))
+        )).thenReturn(1L, 0L, -1L);
+
+        assertThat(repository.replaceSessionCas(10L, "sid-prev", "sid-new", "rt-hash-new", "USER", "dev-b", expiresAt, NOW))
+            .isEqualTo(1L);
+        assertThat(repository.replaceSessionCas(10L, "sid-prev", "sid-new", "rt-hash-new", "USER", "dev-b", expiresAt, NOW))
+            .isEqualTo(0L);
+        assertThat(repository.replaceSessionCas(10L, "sid-prev", "sid-new", "rt-hash-new", "USER", "dev-b", expiresAt, NOW))
+            .isEqualTo(-1L);
     }
 }
