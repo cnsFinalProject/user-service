@@ -1,15 +1,23 @@
 package com.br.user.controller;
 
+import com.br.common.auth.AuthUser;
+import com.br.common.auth.CurrentUser;
 import com.br.user.dto.LoginRequest;
 import com.br.user.dto.LoginResponse;
+import com.br.user.dto.TokenRefreshRequest;
+import com.br.user.dto.TokenRefreshResponse;
 import com.br.user.service.AuthService;
+import com.br.user.service.LogoutService;
+import com.br.user.service.TokenRefreshService;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -21,6 +29,8 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     private final AuthService authService;
+    private final TokenRefreshService tokenRefreshService;
+    private final LogoutService logoutService;
 
     @Operation(summary = "API-USR-11 / F-USR-03 일반 로그인(ID/PW)")
     @PostMapping("/login")
@@ -29,5 +39,22 @@ public class AuthController {
         @Valid @RequestBody LoginRequest request
     ) {
         return authService.login(request, deviceId);
+    }
+
+    @Operation(summary = "API-USR-12 / F-USR-03 토큰 재발급")
+    @PostMapping("/token/refresh")
+    public TokenRefreshResponse refresh(@Valid @RequestBody TokenRefreshRequest request) {
+        return tokenRefreshService.refresh(request);
+    }
+
+    @Operation(summary = "API-USR-13 / F-USR-03 로그아웃")
+    @PostMapping("/logout")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void logout(
+        @CurrentUser AuthUser user,
+        @RequestHeader(value = "X-Session-Id", required = false) String sessionId,
+        @RequestHeader(value = "X-Device-Id", required = false) String deviceId
+    ) {
+        logoutService.logout(user.userId(), sessionId, deviceId);
     }
 }

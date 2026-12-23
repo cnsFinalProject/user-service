@@ -1,32 +1,51 @@
 package com.br.user.controller;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.common.error.GlobalExceptionHandler;
+import com.br.common.web.CommonWebConfig;
 import com.br.user.dto.LoginResponse;
 import com.br.user.dto.TokenPair;
+import com.br.user.dto.TokenRefreshRequest;
+import com.br.user.dto.TokenRefreshResponse;
+import com.br.user.event.UserLoggedOutEventPublisher;
+import com.br.user.repository.MemberSessionRepository;
 import com.br.user.service.AuthService;
+import com.br.user.service.LogoutService;
+import com.br.user.service.TokenRefreshService;
 import com.br.user.service.UserErrorCode;
 import java.time.Instant;
+import java.time.Clock;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 @WebMvcTest(AuthController.class)
-@Import(GlobalExceptionHandler.class)
-@DisplayName("API-USR-11 일반 로그인 컨트롤러 검증 테스트")
+@Import({GlobalExceptionHandler.class, CommonWebConfig.class, LogoutService.class})
+@DisplayName("로그인·토큰 재발급·로그아웃 컨트롤러 검증")
 class AuthControllerTest {
 
     private static final String VALID_BODY = """
@@ -41,6 +60,119 @@ class AuthControllerTest {
 
     @MockitoBean
     private AuthService authService;
+    @MockitoBean
+    private TokenRefreshService tokenRefreshService;
+    @MockitoBean
+    private MemberSessionRepository sessions;
+    @MockitoBean
+    private UserLoggedOutEventPublisher eventPublisher;
+    @MockitoBean
+    private Clock clock;
+
+    private static final Instant NOW = Instant.parse("2026-12-23T01:00:00Z");
+
+    @Test
+    void 인증_헤더_없이_리프레시_토큰으로_재발급한다() throws Exception {
+        TokenPair tokens = new TokenPair("new-at", NOW.plusSeconds(900), "new-rt", NOW.plusSeconds(1209600));
+        when(tokenRefreshService.refresh(new TokenRefreshRequest("old-rt"))).thenReturn(new TokenRefreshResponse(tokens));
+        mockMvc.perform(refreshRequest())
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.tokens.accessToken").value("new-at"))
+            .andExpect(jsonPath("$.tokens.refreshToken").value("new-rt"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"refreshToken\":\" \"}"})
+    void 리프레시_토큰을_입력하지_않으면_400을_반환한다(String body) throws Exception {
+        mockMvc.perform(post("/api/v1/auth/token/refresh").contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        verifyNoInteractions(tokenRefreshService);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "401, UNAUTHENTICATED", "401, SESSION_REPLACED", "403, ACCOUNT_WITHDRAWN",
+        "403, ACCOUNT_SUSPENDED", "410, SIGNUP_EXPIRED", "503, UPSTREAM_UNAVAILABLE"
+    })
+    void 재발급_실패는_명세의_상태와_오류를_반환한다(int httpStatus, String code) throws Exception {
+        var error = httpStatus == 403 || httpStatus == 410 ? UserErrorCode.valueOf(code) : CommonErrorCode.valueOf(code);
+        when(tokenRefreshService.refresh(any())).thenThrow(new BusinessException(error));
+        mockMvc.perform(refreshRequest())
+            .andExpect(status().is(httpStatus))
+            .andExpect(jsonPath("$.code").value(code));
+    }
+
+    @Test
+    void 현재_세션을_로그아웃하면_204와_함께_이벤트를_한_번_발행한다() throws Exception {
+        when(sessions.acquireMemberLifecycleLock(eq(42L), anyString(), any())).thenReturn(true);
+        when(sessions.deleteSessionIfSidMatches(42L, "sid")).thenReturn(true, false);
+        when(clock.instant()).thenReturn(NOW);
+        mockMvc.perform(logoutRequest("sid")).andExpect(status().isNoContent()).andExpect(content().string(""));
+        mockMvc.perform(logoutRequest("sid")).andExpect(status().isNoContent());
+        verify(eventPublisher).publishUserLoggedOut(42L, "sid", "device", NOW);
+    }
+
+    @Test
+    void 다른_세션이거나_이미_로그아웃했으면_이벤트_없이_204를_반환한다() throws Exception {
+        when(sessions.acquireMemberLifecycleLock(eq(42L), anyString(), any())).thenReturn(true);
+        mockMvc.perform(logoutRequest("sid")).andExpect(status().isNoContent());
+        verify(sessions).deleteSessionIfSidMatches(42L, "sid");
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"  "})
+    void 세션_ID가_없거나_공백이면_401을_반환한다(String sessionId) throws Exception {
+        mockMvc.perform(logoutRequest(sessionId))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+        verifyNoInteractions(sessions, eventPublisher);
+    }
+
+    @Test
+    void 로그아웃_인증_헤더가_없으면_401을_반환한다() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/logout").header("X-Session-Id", "sid"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+        verifyNoInteractions(sessions, eventPublisher);
+    }
+
+    @Test
+    void 로그아웃_저장소_장애는_503을_반환한다() throws Exception {
+        when(sessions.acquireMemberLifecycleLock(eq(42L), anyString(), any())).thenReturn(true);
+        when(sessions.deleteSessionIfSidMatches(42L, "sid")).thenThrow(new RedisConnectionFailureException("연결 실패"));
+        mockMvc.perform(logoutRequest("sid"))
+            .andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.code").value("UPSTREAM_UNAVAILABLE"));
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void 로그아웃_이벤트_발행이_실패해도_세션을_삭제했다면_204를_반환한다() throws Exception {
+        when(sessions.acquireMemberLifecycleLock(eq(42L), anyString(), any())).thenReturn(true);
+        when(sessions.deleteSessionIfSidMatches(42L, "sid")).thenReturn(true);
+        when(clock.instant()).thenReturn(NOW);
+        doThrow(new IllegalStateException("발행 실패")).when(eventPublisher).publishUserLoggedOut(42L, "sid", "device", NOW);
+        mockMvc.perform(logoutRequest("sid")).andExpect(status().isNoContent());
+    }
+
+    private MockHttpServletRequestBuilder refreshRequest() {
+        return post("/api/v1/auth/token/refresh").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"refreshToken\":\"old-rt\"}");
+    }
+
+    private MockHttpServletRequestBuilder logoutRequest(String sessionId) {
+        var request = post("/api/v1/auth/logout")
+            .header("X-User-Id", "42")
+            .header("X-User-Role", "USER")
+            .header("X-Device-Id", " device ");
+        if (sessionId != null) {
+            request.header("X-Session-Id", sessionId);
+        }
+        return request;
+    }
 
     @Test
     void 일반_로그인_성공시_200_OK와_LoginResponse를_반환한다() throws Exception {

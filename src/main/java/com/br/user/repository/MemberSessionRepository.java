@@ -131,7 +131,73 @@ public class MemberSessionRepository {
         Long.class
     );
 
+    /** 유형을 먼저 확인해 승격된 세션을 다른 기기의 로그인으로 분류하지 않는다. */
+    static final DefaultRedisScript<Long> ROTATE_REFRESH_TOKEN_CAS_SCRIPT = new DefaultRedisScript<>(
+        """
+        local curSid = redis.call('hget', KEYS[1], 'sid') or ''
+        if curSid == '' then
+            return 0
+        end
+        if redis.call('hget', KEYS[1], 'tokenType') ~= ARGV[3] then
+            return -1
+        end
+        if curSid ~= ARGV[1] then
+            return -2
+        end
+        if redis.call('hget', KEYS[1], 'refreshTokenHash') ~= ARGV[2] then
+            return -3
+        end
+        redis.call('hset', KEYS[1], 'refreshTokenHash', ARGV[4])
+        redis.call('pexpireat', KEYS[1], tonumber(ARGV[5]))
+        return 1
+        """,
+        Long.class
+    );
+
+    static final DefaultRedisScript<Long> DELETE_SESSION_IF_SID_MATCHES_SCRIPT = new DefaultRedisScript<>(
+        """
+        if redis.call('hget', KEYS[1], 'sid') == ARGV[1] then
+            return redis.call('del', KEYS[1])
+        end
+        return 0
+        """,
+        Long.class
+    );
+
     private final StringRedisTemplate stringRedisTemplate;
+
+    /** @return 성공 1, 세션 없음 0, 유형 불일치 -1, 세션 교체 -2, 토큰 해시 불일치 -3 */
+    public long rotateRefreshTokenCas(
+        Long memberSn,
+        String expectedSid,
+        String expectedOldRefreshTokenHash,
+        String expectedTokenType,
+        String newRefreshTokenHash,
+        Instant expiresAt
+    ) {
+        Long result = stringRedisTemplate.execute(
+            ROTATE_REFRESH_TOKEN_CAS_SCRIPT,
+            List.of(SESSION_KEY_PREFIX + memberSn),
+            expectedSid,
+            expectedOldRefreshTokenHash,
+            expectedTokenType,
+            newRefreshTokenHash,
+            String.valueOf(expiresAt.toEpochMilli())
+        );
+        return result != null ? result : 0L;
+    }
+
+    public boolean deleteSessionIfSidMatches(Long memberSn, String expectedSid) {
+        if (expectedSid == null || expectedSid.isBlank()) {
+            return false;
+        }
+        Long result = stringRedisTemplate.execute(
+            DELETE_SESSION_IF_SID_MATCHES_SCRIPT,
+            List.of(SESSION_KEY_PREFIX + memberSn),
+            expectedSid
+        );
+        return Long.valueOf(1L).equals(result);
+    }
 
     public void saveSession(
         Long memberSn,
