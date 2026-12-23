@@ -215,13 +215,21 @@ public class SignupService {
      *    단기 복구 캐시 저장 → 가입 예약·티켓 1회 소비
      */
     public SignupIdentityResponse completeIdentityVerification(String signupId, SignupIdentityRequest request) {
+        return completeIdentityVerification(signupId, null, request);
+    }
+
+    public SignupIdentityResponse completeIdentityVerification(
+        String signupId,
+        String rawDeviceId,
+        SignupIdentityRequest request
+    ) {
         String validSignupId = validateSignupId(signupId);
         String requestedVerificationId = request.identityVerificationId().strip();
 
         // 0단계: 이전 완료 응답 유실 후 동일 가입 요청으로 '다시 확인하기' 재시도 시 복구
         Optional<CompletedSignupRecord> completed = signupReservationRepository.findCompletedSignup(validSignupId);
         if (completed.isPresent()) {
-            return recoverCompletedSignup(validSignupId, completed.get(), requestedVerificationId);
+            return recoverCompletedSignup(validSignupId, completed.get(), requestedVerificationId, rawDeviceId);
         }
 
         // 1단계: 가입 예약 · 약관 동의 · 발급 티켓 일치 사전 확인 (소비 전 조회만 수행)
@@ -347,7 +355,8 @@ public class SignupService {
                 onboardingTokens = issueAndSaveOnboardingSessionIfNotUser(
                     latestMember.getSn(),
                     savedIssueNow,
-                    latestPendingExpiresAt
+                    latestPendingExpiresAt,
+                    rawDeviceId
                 ).orElseThrow(() -> new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE));
             } finally {
                 releaseMemberLifecycleLockSafely(confirmed.memberSn(), memberLockToken);
@@ -421,7 +430,8 @@ public class SignupService {
     private SignupIdentityResponse recoverCompletedSignup(
         String signupId,
         CompletedSignupRecord completed,
-        String requestedVerificationId
+        String requestedVerificationId,
+        String rawDeviceId
     ) {
         if (!completed.identityVerificationId().equals(requestedVerificationId)) {
             throw new BusinessException(UserErrorCode.IDENTITY_NOT_VERIFIED);
@@ -464,7 +474,7 @@ public class SignupService {
                 }
 
                 decryptedPhone = piiCryptoService.decryptPhone(member.getTelnoEnc());
-                onboardingTokens = issueAndSaveOnboardingSessionIfNotUser(member.getSn(), issueNow, pendingExpiresAt)
+                onboardingTokens = issueAndSaveOnboardingSessionIfNotUser(member.getSn(), issueNow, pendingExpiresAt, rawDeviceId)
                     .orElseThrow(() -> new BusinessException(UserErrorCode.SIGNUP_EXPIRED));
             } finally {
                 releaseMemberLifecycleLockSafely(completed.memberSn(), memberLockToken);
@@ -492,7 +502,8 @@ public class SignupService {
     private Optional<TokenPair> issueAndSaveOnboardingSessionIfNotUser(
         Long memberSn,
         Instant issueNow,
-        Instant pendingExpiresAt
+        Instant pendingExpiresAt,
+        String rawDeviceId
     ) {
         Instant maxAccessExpiresAt = issueNow.plus(ONBOARDING_ACCESS_TTL);
         Instant accessExpiresAt = pendingExpiresAt.isBefore(maxAccessExpiresAt)
@@ -508,13 +519,22 @@ public class SignupService {
         );
         final boolean saved;
         try {
-            saved = memberSessionRepository.saveOnboardingSessionIfNotUser(
-                memberSn,
-                sessionId,
-                jwtTokenIssuer.hashRefreshToken(onboardingTokens.refreshToken()),
-                pendingExpiresAt,
-                issueNow
-            );
+            saved = rawDeviceId == null
+                ? memberSessionRepository.saveOnboardingSessionIfNotUser(
+                    memberSn,
+                    sessionId,
+                    jwtTokenIssuer.hashRefreshToken(onboardingTokens.refreshToken()),
+                    pendingExpiresAt,
+                    issueNow
+                )
+                : memberSessionRepository.saveOnboardingSessionIfNotUser(
+                    memberSn,
+                    sessionId,
+                    jwtTokenIssuer.hashRefreshToken(onboardingTokens.refreshToken()),
+                    rawDeviceId,
+                    pendingExpiresAt,
+                    issueNow
+                );
         } catch (DataAccessException e) {
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }

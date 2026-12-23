@@ -67,6 +67,15 @@ public class SignupCompleteService {
         String rawSessionId,
         CompleteSignupRequest request
     ) {
+        return completeSignup(rawUserId, rawSessionId, null, request);
+    }
+
+    public CompleteSignupResponse completeSignup(
+        String rawUserId,
+        String rawSessionId,
+        String rawDeviceId,
+        CompleteSignupRequest request
+    ) {
         // 1단계: 헤더 및 현재 ONBOARDING 세션 사전 검증
         Long memberSn = parseMemberSn(rawUserId);
         String currentOnboardingSid = parseSessionId(rawSessionId);
@@ -155,14 +164,24 @@ public class SignupCompleteService {
             // 5단계: DB 커밋 후 별도 경계에서 Valkey Lua CAS로 ONBOARDING → USER 세션 원자 승격
             final boolean promoted;
             try {
-                promoted = memberSessionRepository.promoteOnboardingToUser(
-                    memberSn,
-                    currentOnboardingSid,
-                    newUserSid,
-                    newRefreshTokenHash,
-                    userTokens.refreshTokenExpiresAt(),
-                    commitNow
-                );
+                promoted = rawDeviceId == null
+                    ? memberSessionRepository.promoteOnboardingToUser(
+                        memberSn,
+                        currentOnboardingSid,
+                        newUserSid,
+                        newRefreshTokenHash,
+                        userTokens.refreshTokenExpiresAt(),
+                        commitNow
+                    )
+                    : memberSessionRepository.promoteOnboardingToUser(
+                        memberSn,
+                        currentOnboardingSid,
+                        newUserSid,
+                        newRefreshTokenHash,
+                        rawDeviceId,
+                        userTokens.refreshTokenExpiresAt(),
+                        commitNow
+                    );
             } catch (DataAccessException e) {
                 throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
             }

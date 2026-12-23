@@ -27,8 +27,11 @@ public class PinController {
     public CompleteSignupResponse completeSignup(
         @RequestHeader(value = "X-User-Id", required = false) String userId,
         @RequestHeader(value = "X-Session-Id", required = false) String sessionId,
+        @RequestHeader(value = "X-Device-Id", required = false) String deviceId,
         @Valid @RequestBody CompleteSignupRequest request
     ) {
-        return signupCompleteService.completeSignup(userId, sessionId, request);
+        return deviceId == null
+            ? signupCompleteService.completeSignup(userId, sessionId, request)
+            : signupCompleteService.completeSignup(userId, sessionId, deviceId, request);
     }
 }

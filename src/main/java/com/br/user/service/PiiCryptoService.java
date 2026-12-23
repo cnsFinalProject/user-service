@@ -8,6 +8,7 @@ import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HexFormat;
 import javax.crypto.Cipher;
+import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -63,6 +64,24 @@ public class PiiCryptoService {
     /** 정규화한 휴대폰 번호를 SHA-256 64자 소문자 16진수 해시(telno_hash)로 변환한다. */
     public String hashPhone(String rawPhone) {
         return sha256Hex(normalizePhone(rawPhone));
+    }
+
+    /**
+     * 로그인 실패 제한 Valkey 키 등 외부 노출 방지가 필요한 식별자를 HMAC-SHA256 64자 16진수로 변환한다.
+     * PII_ENCRYPTION_KEY 기반 키드 해시를 사용해 원문 아이디 역추적을 차단한다.
+     */
+    public String hmacSha256Hex(String value) {
+        if (value == null) {
+            throw new IllegalArgumentException("HMAC 대상 값이 null일 수 없습니다.");
+        }
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secretKey.getEncoded(), "HmacSHA256"));
+            byte[] hashed = mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hashed);
+        } catch (Exception e) {
+            throw new IllegalStateException("HMAC-SHA256 계산에 실패했습니다.", e);
+        }
     }
 
     /** 계좌번호에서 하이픈·공백 등을 제거하고 숫자만 추출한다. */
