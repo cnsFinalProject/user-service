@@ -2,6 +2,7 @@ package com.br.user.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
@@ -37,6 +38,35 @@ class MemberSessionRepositoryTest {
     @BeforeEach
     void setUp() {
         repository = new MemberSessionRepository(stringRedisTemplate);
+    }
+
+    @Test
+    void 토큰_회전은_회원_세션_키와_예상값_및_절대_만료_시각을_스크립트에_전달한다() {
+        Instant expiresAt = NOW.plus(Duration.ofDays(14));
+        when(stringRedisTemplate.execute(
+            MemberSessionRepository.ROTATE_REFRESH_TOKEN_CAS_SCRIPT,
+            List.of("session:10"), "sid", "old-hash", "USER", "new-hash", String.valueOf(expiresAt.toEpochMilli())
+        )).thenReturn(1L, -2L, -3L);
+
+        assertThat(repository.rotateRefreshTokenCas(10L, "sid", "old-hash", "USER", "new-hash", expiresAt)).isEqualTo(1L);
+        assertThat(repository.rotateRefreshTokenCas(10L, "sid", "old-hash", "USER", "new-hash", expiresAt)).isEqualTo(-2L);
+        assertThat(repository.rotateRefreshTokenCas(10L, "sid", "old-hash", "USER", "new-hash", expiresAt)).isEqualTo(-3L);
+    }
+
+    @Test
+    void 로그아웃은_회원_세션_키와_예상_sid로_조건부_삭제한다() {
+        when(stringRedisTemplate.execute(
+            MemberSessionRepository.DELETE_SESSION_IF_SID_MATCHES_SCRIPT, List.of("session:10"), "sid"
+        )).thenReturn(1L, 0L);
+
+        assertThat(repository.deleteSessionIfSidMatches(10L, "sid")).isTrue();
+        assertThat(repository.deleteSessionIfSidMatches(10L, "sid")).isFalse();
+    }
+
+    @Test
+    void 예상_sid가_공백이면_Valkey를_호출하지_않는다() {
+        assertThat(repository.deleteSessionIfSidMatches(10L, " ")).isFalse();
+        verifyNoInteractions(stringRedisTemplate);
     }
 
     @Test

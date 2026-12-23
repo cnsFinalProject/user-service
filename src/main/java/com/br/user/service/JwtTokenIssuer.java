@@ -1,24 +1,33 @@
 package com.br.user.service;
 
+import com.br.common.error.BusinessException;
+import com.br.common.error.CommonErrorCode;
 import com.br.user.dto.TokenPair;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.crypto.RSASSAVerifier;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.RSAPublicKeySpec;
+import java.text.ParseException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
 import java.util.HexFormat;
-import lombok.RequiredArgsConstructor;
+import java.util.UUID;
 import org.springframework.stereotype.Component;
 
 /**
@@ -26,14 +35,28 @@ import org.springframework.stereotype.Component;
  * 필수 클레임: iss(baroborrow-user), sub(주체 ID), typ(SIGNUP | ONBOARDING | USER), iat, exp.
  */
 @Component
-@RequiredArgsConstructor
 public class JwtTokenIssuer {
 
     public static final String ISSUER = "baroborrow-user";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final RSAPrivateKey jwtSigningPrivateKey;
+    private final RSAPublicKey jwtVerificationPublicKey;
     private final Clock clock;
+
+    public JwtTokenIssuer(RSAPrivateKey jwtSigningPrivateKey, Clock clock) {
+        if (!(jwtSigningPrivateKey instanceof RSAPrivateCrtKey crtKey)) {
+            throw new IllegalStateException("JWT 검증용 공개키를 생성하려면 RSAPrivateCrtKey가 필요합니다.");
+        }
+        try {
+            var publicKeySpec = new RSAPublicKeySpec(crtKey.getModulus(), crtKey.getPublicExponent());
+            this.jwtVerificationPublicKey = (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(publicKeySpec);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("JWT 검증용 RSA 공개키 생성에 실패했습니다.", e);
+        }
+        this.jwtSigningPrivateKey = jwtSigningPrivateKey;
+        this.clock = clock;
+    }
 
     /**
      * API-USR-02 가입 요청 전용 TokenPair(typ=SIGNUP)를 발급한다.
@@ -82,7 +105,7 @@ public class JwtTokenIssuer {
             .build();
 
         String accessToken = sign(claims);
-        String refreshToken = generateOpaqueRefreshToken();
+        String refreshToken = issueRefreshToken(memberSn, sessionId, "ONBOARDING", issuedAt, refreshExpiresAt);
         return new TokenPair(accessToken, accessExpiresAt, refreshToken, refreshExpiresAt);
     }
 
@@ -114,8 +137,56 @@ public class JwtTokenIssuer {
             .build();
 
         String accessToken = sign(claims);
-        String refreshToken = generateOpaqueRefreshToken();
+        String refreshToken = issueRefreshToken(memberSn, sessionId, "USER", issuedAt, refreshExpiresAt);
         return new TokenPair(accessToken, accessExpiresAt, refreshToken, refreshExpiresAt);
+    }
+
+    private String issueRefreshToken(
+        Long memberSn, String sessionId, String tokenScope, Instant issuedAt, Instant expiresAt
+    ) {
+        return sign(new JWTClaimsSet.Builder()
+            .issuer(ISSUER)
+            .subject(String.valueOf(memberSn))
+            .claim("sid", sessionId)
+            .claim("typ", "REFRESH")
+            .claim("tokenScope", tokenScope)
+            .jwtID(UUID.randomUUID().toString())
+            .issueTime(Date.from(issuedAt))
+            .expirationTime(Date.from(expiresAt))
+            .build());
+    }
+
+    public VerifiedRefreshToken verifyRefreshToken(String refreshToken) {
+        if (refreshToken == null || refreshToken.isBlank()) {
+            throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+        }
+        try {
+            SignedJWT jwt = SignedJWT.parse(refreshToken);
+            if (!JWSAlgorithm.RS256.equals(jwt.getHeader().getAlgorithm())
+                || !jwt.verify(new RSASSAVerifier(jwtVerificationPublicKey))) {
+                throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+            }
+
+            JWTClaimsSet claims = jwt.getJWTClaimsSet();
+            long memberSn = Long.parseLong(claims.getSubject());
+            String sessionId = claims.getStringClaim("sid");
+            String tokenScope = claims.getStringClaim("tokenScope");
+            String tokenId = claims.getJWTID();
+            Date expiration = claims.getExpirationTime();
+            if (!ISSUER.equals(claims.getIssuer()) || !"REFRESH".equals(claims.getStringClaim("typ"))
+                || memberSn <= 0 || sessionId == null || sessionId.isBlank()
+                || (!"USER".equals(tokenScope) && !"ONBOARDING".equals(tokenScope))
+                || tokenId == null || tokenId.isBlank()
+                || expiration == null || !expiration.toInstant().isAfter(clock.instant())) {
+                throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+            }
+            return new VerifiedRefreshToken(memberSn, sessionId, tokenScope);
+        } catch (ParseException | JOSEException | IllegalArgumentException e) {
+            throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+        }
+    }
+
+    public record VerifiedRefreshToken(long memberSn, String sessionId, String tokenScope) {
     }
 
     /** Refresh Token을 Valkey에 안전하게 보관하기 위한 SHA-256 16진수 해시. */
