@@ -41,6 +41,9 @@ public class TokenRefreshService {
         String newHash = jwtTokenIssuer.hashRefreshToken(tokens.refreshToken());
 
         Instant commitNow = clock.instant();
+        if (!verified.expiresAt().isAfter(commitNow)) {
+            throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+        }
         Instant jwtRefreshExpiresAt = tokens.refreshTokenExpiresAt().truncatedTo(ChronoUnit.SECONDS);
         if (!jwtRefreshExpiresAt.isAfter(commitNow)) {
             if ("ONBOARDING".equals(verified.tokenScope())) {

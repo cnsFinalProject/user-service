@@ -66,7 +66,8 @@ class TokenRefreshServiceTest {
 
     @Test
     void 회원이_없으면_인증_실패를_반환한다() {
-        when(issuer.verifyRefreshToken("old-rt")).thenReturn(new VerifiedRefreshToken(42L, "sid", "USER"));
+        when(issuer.verifyRefreshToken("old-rt"))
+            .thenReturn(new VerifiedRefreshToken(42L, "sid", "USER", NOW.plus(USER_REFRESH_TTL)));
         when(members.findById(42L)).thenReturn(Optional.empty());
         assertError(CommonErrorCode.UNAUTHENTICATED);
         verifyNoInteractions(sessions);
@@ -122,11 +123,29 @@ class TokenRefreshServiceTest {
         Instant expiry = NOW.plusSeconds(2);
         service = new TokenRefreshService(issuer, members, sessions, advancingClock);
         when(advancingClock.instant()).thenReturn(NOW, expiry);
-        mockMember(MemberStatus.PENDING, "ONBOARDING", expiry.minus(Duration.ofDays(7)));
+        when(issuer.verifyRefreshToken("old-rt"))
+            .thenReturn(new VerifiedRefreshToken(42L, "sid", "ONBOARDING", expiry.plusSeconds(5)));
+        when(members.findById(42L))
+            .thenReturn(Optional.of(Member.builder().sttsCd(MemberStatus.PENDING).crtDt(expiry.minus(Duration.ofDays(7))).build()));
         when(issuer.issueOnboardingTokens(42L, "sid", NOW, expiry, expiry))
             .thenReturn(new TokenPair("new-at", expiry, "new-rt", expiry));
         mockHashes();
         assertError(UserErrorCode.SIGNUP_EXPIRED);
+        verifyNoInteractions(sessions);
+    }
+
+    @Test
+    void 저장_직전에_기존_리프레시_토큰이_만료되면_401을_반환하고_회전하지_않는다() {
+        Instant oldExpiry = NOW.plusSeconds(1);
+        service = new TokenRefreshService(issuer, members, sessions, advancingClock);
+        when(advancingClock.instant()).thenReturn(NOW, oldExpiry);
+        when(issuer.verifyRefreshToken("old-rt"))
+            .thenReturn(new VerifiedRefreshToken(42L, "sid", "USER", oldExpiry));
+        when(members.findById(42L))
+            .thenReturn(Optional.of(Member.builder().sttsCd(MemberStatus.ACTIVE).crtDt(NOW).build()));
+        when(issuer.issueUserTokens(42L, "sid", NOW, ACCESS_TTL, USER_REFRESH_TTL)).thenReturn(USER_TOKENS);
+        mockHashes();
+        assertError(CommonErrorCode.UNAUTHENTICATED);
         verifyNoInteractions(sessions);
     }
 
@@ -148,7 +167,8 @@ class TokenRefreshServiceTest {
     }
 
     private void mockMember(MemberStatus status, String scope, Instant createdAt) {
-        when(issuer.verifyRefreshToken("old-rt")).thenReturn(new VerifiedRefreshToken(42L, "sid", scope));
+        when(issuer.verifyRefreshToken("old-rt"))
+            .thenReturn(new VerifiedRefreshToken(42L, "sid", scope, NOW.plus(USER_REFRESH_TTL)));
         when(members.findById(42L)).thenReturn(Optional.of(Member.builder().sttsCd(status).crtDt(createdAt).build()));
     }
 

@@ -88,7 +88,7 @@ class JwtTokenIssuerTest {
         assertThat(jwt.getJWTClaimsSet().getStringClaim("sid")).isEqualTo("sid-uuid-001");
         assertThat(jwt.getJWTClaimsSet().getExpirationTime().toInstant()).isEqualTo(accessExpiresAt);
         assertThat(issuer.verifyRefreshToken(pair.refreshToken()))
-            .isEqualTo(new JwtTokenIssuer.VerifiedRefreshToken(42L, "sid-uuid-001", "ONBOARDING"));
+            .isEqualTo(new JwtTokenIssuer.VerifiedRefreshToken(42L, "sid-uuid-001", "ONBOARDING", refreshExpiresAt));
     }
 
     @Test
@@ -112,7 +112,7 @@ class JwtTokenIssuerTest {
             UUID.fromString(SignedJWT.parse(rotated.refreshToken()).getJWTClaimsSet().getJWTID())
         );
         assertThat(issuer.verifyRefreshToken(tokens.refreshToken()))
-            .isEqualTo(new JwtTokenIssuer.VerifiedRefreshToken(42L, "sid", "USER"));
+            .isEqualTo(new JwtTokenIssuer.VerifiedRefreshToken(42L, "sid", "USER", NOW.plus(refreshTtl)));
         assertUnauthenticated(tokens.accessToken());
     }
 

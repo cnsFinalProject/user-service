@@ -173,20 +173,24 @@ public class JwtTokenIssuer {
             String tokenScope = claims.getStringClaim("tokenScope");
             String tokenId = claims.getJWTID();
             Date expiration = claims.getExpirationTime();
+            if (expiration == null) {
+                throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+            }
+            Instant expiresAt = expiration.toInstant();
             if (!ISSUER.equals(claims.getIssuer()) || !"REFRESH".equals(claims.getStringClaim("typ"))
                 || memberSn <= 0 || sessionId == null || sessionId.isBlank()
                 || (!"USER".equals(tokenScope) && !"ONBOARDING".equals(tokenScope))
                 || tokenId == null || tokenId.isBlank()
-                || expiration == null || !expiration.toInstant().isAfter(clock.instant())) {
+                || !expiresAt.isAfter(clock.instant())) {
                 throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
             }
-            return new VerifiedRefreshToken(memberSn, sessionId, tokenScope);
+            return new VerifiedRefreshToken(memberSn, sessionId, tokenScope, expiresAt);
         } catch (ParseException | JOSEException | IllegalArgumentException e) {
             throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
         }
     }
 
-    public record VerifiedRefreshToken(long memberSn, String sessionId, String tokenScope) {
+    public record VerifiedRefreshToken(long memberSn, String sessionId, String tokenScope, Instant expiresAt) {
     }
 
     /** Refresh Token을 Valkey에 안전하게 보관하기 위한 SHA-256 16진수 해시. */
