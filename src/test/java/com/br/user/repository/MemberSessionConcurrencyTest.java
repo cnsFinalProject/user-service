@@ -1,9 +1,16 @@
 package com.br.user.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
+import com.br.common.error.BusinessException;
+import com.br.common.error.CommonErrorCode;
+import com.br.user.event.NoOpUserLoggedOutEventPublisher;
+import com.br.user.service.LogoutService;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -29,6 +36,7 @@ class MemberSessionConcurrencyTest {
 
     private static final long MEMBER_SN = 42L;
     private static final String KEY = "session:42";
+    private static final String LOCK_KEY = "member:lifecycle:lock:42";
     private static final int TIMEOUT_SECONDS = 10;
 
     @Container
@@ -62,6 +70,7 @@ class MemberSessionConcurrencyTest {
     @BeforeEach
     void 세션을_초기화한다() {
         redis.delete(KEY);
+        redis.delete(LOCK_KEY);
         now = Instant.now();
         initialExpiry = now.plusSeconds(60);
         refreshExpiry = now.plusSeconds(120);
@@ -162,6 +171,52 @@ class MemberSessionConcurrencyTest {
         assertThat(rotateA("hash-a-new")).isZero();
         assertThat(redis.opsForHash().entries(KEY)).isEmpty();
         assertThat(redis.getExpire(KEY, TimeUnit.MILLISECONDS)).isEqualTo(-2L);
+    }
+
+    @Test
+    void 가입_완료가_생애주기_락을_보유한_동안_ONBOARDING_로그아웃은_세션을_지우지_못하고_승격이_성공한다() throws Exception {
+        assertThat(repository.saveOnboardingSessionIfNotUser(
+            MEMBER_SN, "sid-onboarding", "hash-onboarding", "device-a", initialExpiry, now
+        )).isTrue();
+        LogoutService logoutService = new LogoutService(
+            repository,
+            new NoOpUserLoggedOutEventPublisher(),
+            Clock.fixed(now, ZoneOffset.UTC)
+        );
+        CountDownLatch lockAcquired = new CountDownLatch(1);
+        CountDownLatch logoutAttempted = new CountDownLatch(1);
+
+        try (ExecutorService workers = Executors.newFixedThreadPool(2)) {
+            Future<Boolean> promoteFuture = workers.submit(() -> {
+                assertThat(repository.acquireMemberLifecycleLock(MEMBER_SN, "signup-lock", Duration.ofSeconds(15))).isTrue();
+                try {
+                    lockAcquired.countDown();
+                    assertThat(logoutAttempted.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+                    return repository.promoteOnboardingToUser(
+                        MEMBER_SN, "sid-onboarding", "sid-user", "hash-user", "device-a", loginExpiry, now
+                    );
+                } finally {
+                    repository.releaseMemberLifecycleLock(MEMBER_SN, "signup-lock");
+                }
+            });
+
+            Future<?> logoutFuture = workers.submit(() -> {
+                assertThat(lockAcquired.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+                try {
+                    assertThatExceptionOfType(BusinessException.class)
+                        .isThrownBy(() -> logoutService.logout(MEMBER_SN, "sid-onboarding", "device-a"))
+                        .satisfies(e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+                } finally {
+                    logoutAttempted.countDown();
+                }
+                return null;
+            });
+
+            logoutFuture.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertThat(promoteFuture.get(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+        }
+        assertSession("sid-user", "hash-user", "USER", "device-a", loginExpiry);
+        assertThat(redis.opsForValue().get(LOCK_KEY)).isNull();
     }
 
     private void saveUserSessionA() {

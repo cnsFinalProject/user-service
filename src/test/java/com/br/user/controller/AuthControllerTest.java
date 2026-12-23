@@ -1,6 +1,7 @@
 package com.br.user.controller;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
@@ -104,6 +105,7 @@ class AuthControllerTest {
 
     @Test
     void 현재_세션을_로그아웃하면_204와_함께_이벤트를_한_번_발행한다() throws Exception {
+        when(sessions.acquireMemberLifecycleLock(eq(42L), anyString(), any())).thenReturn(true);
         when(sessions.deleteSessionIfSidMatches(42L, "sid")).thenReturn(true, false);
         when(clock.instant()).thenReturn(NOW);
         mockMvc.perform(logoutRequest("sid")).andExpect(status().isNoContent()).andExpect(content().string(""));
@@ -113,6 +115,7 @@ class AuthControllerTest {
 
     @Test
     void 다른_세션이거나_이미_로그아웃했으면_이벤트_없이_204를_반환한다() throws Exception {
+        when(sessions.acquireMemberLifecycleLock(eq(42L), anyString(), any())).thenReturn(true);
         mockMvc.perform(logoutRequest("sid")).andExpect(status().isNoContent());
         verify(sessions).deleteSessionIfSidMatches(42L, "sid");
         verifyNoInteractions(eventPublisher);
@@ -138,6 +141,7 @@ class AuthControllerTest {
 
     @Test
     void 로그아웃_저장소_장애는_503을_반환한다() throws Exception {
+        when(sessions.acquireMemberLifecycleLock(eq(42L), anyString(), any())).thenReturn(true);
         when(sessions.deleteSessionIfSidMatches(42L, "sid")).thenThrow(new RedisConnectionFailureException("연결 실패"));
         mockMvc.perform(logoutRequest("sid"))
             .andExpect(status().isServiceUnavailable())
@@ -147,6 +151,7 @@ class AuthControllerTest {
 
     @Test
     void 로그아웃_이벤트_발행이_실패해도_세션을_삭제했다면_204를_반환한다() throws Exception {
+        when(sessions.acquireMemberLifecycleLock(eq(42L), anyString(), any())).thenReturn(true);
         when(sessions.deleteSessionIfSidMatches(42L, "sid")).thenReturn(true);
         when(clock.instant()).thenReturn(NOW);
         doThrow(new IllegalStateException("발행 실패")).when(eventPublisher).publishUserLoggedOut(42L, "sid", "device", NOW);
