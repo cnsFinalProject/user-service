@@ -1,0 +1,295 @@
+package com.br.user.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.br.common.error.BusinessException;
+import com.br.common.error.CommonErrorCode;
+import com.br.user.dto.InternalUserLookupResponse;
+import com.br.user.dto.InternalUserSummaryResponse;
+import com.br.user.entity.CredentialType;
+import com.br.user.entity.Member;
+import com.br.user.entity.MemberBankAccountStatus;
+import com.br.user.entity.MemberCredential;
+import com.br.user.entity.MemberStatus;
+import com.br.user.repository.MemberBankAccountRepository;
+import com.br.user.repository.MemberCredentialRepository;
+import com.br.user.repository.MemberRepository;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
+
+@ExtendWith(MockitoExtension.class)
+@DisplayName("INT-USR-01·02 내부 회원 조회 서비스 단위 테스트")
+class InternalUserQueryServiceTest {
+
+    private static final Instant NOW = Instant.parse("2026-12-24T06:00:00Z");
+    private static final byte[] ENC_PHONE = new byte[] {1, 2, 3, 4};
+
+    @Mock
+    private MemberRepository memberRepository;
+    @Mock
+    private MemberCredentialRepository memberCredentialRepository;
+    @Mock
+    private MemberBankAccountRepository memberBankAccountRepository;
+    @Mock
+    private PiiCryptoService piiCryptoService;
+
+    private InternalUserQueryService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new InternalUserQueryService(
+            memberRepository,
+            memberCredentialRepository,
+            memberBankAccountRepository,
+            piiCryptoService,
+            Clock.fixed(NOW, ZoneOffset.UTC)
+        );
+    }
+
+    // ==================== INT-USR-01 ====================
+
+    @Test
+    void ACTIVE_회원_요약은_실명_생년월일_마스킹번호_아이디_주계좌_PIN_설정을_반환한다() {
+        Member member = createMember(10L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.ACTIVE, "$2a$pin", NOW.minus(Duration.ofDays(10)));
+        MemberCredential cred = createLocalCredential(10L, "baro2026");
+        when(memberRepository.findById(10L)).thenReturn(Optional.of(member));
+        when(piiCryptoService.decryptPhone(ENC_PHONE)).thenReturn("01012345678");
+        when(memberCredentialRepository.findByMbrSnAndCertTypeCd(10L, CredentialType.LOCAL)).thenReturn(Optional.of(cred));
+        when(memberBankAccountRepository.existsByMbrSnAndRprsYnTrueAndSttsCd(10L, MemberBankAccountStatus.ACTIVE)).thenReturn(true);
+
+        InternalUserSummaryResponse response = service.getUserSummary(10L);
+
+        assertThat(response.name()).isEqualTo("홍길동");
+        assertThat(response.birthDate()).isEqualTo(LocalDate.of(1995, 5, 10));
+        assertThat(response.phoneMasked()).isEqualTo("010-****-5678");
+        assertThat(response.loginId()).isEqualTo("baro2026");
+        assertThat(response.status()).isEqualTo(MemberStatus.ACTIVE);
+        assertThat(response.primaryAccountSet()).isTrue();
+        assertThat(response.pinSet()).isTrue();
+        assertThat(response.toString()).doesNotContain("홍길동", "010-****-5678", "baro2026");
+    }
+
+    @Test
+    void 유효한_PENDING_회원도_실명과_가입단계를_반환한다() {
+        Member pending = createMember(11L, "김바로", LocalDate.of(1998, 3, 20), ENC_PHONE, MemberStatus.PENDING, null, NOW.minus(Duration.ofDays(3)));
+        MemberCredential cred = createLocalCredential(11L, "pending01");
+        when(memberRepository.findById(11L)).thenReturn(Optional.of(pending));
+        when(piiCryptoService.decryptPhone(ENC_PHONE)).thenReturn("01099990011");
+        when(memberCredentialRepository.findByMbrSnAndCertTypeCd(11L, CredentialType.LOCAL)).thenReturn(Optional.of(cred));
+        when(memberBankAccountRepository.existsByMbrSnAndRprsYnTrueAndSttsCd(11L, MemberBankAccountStatus.ACTIVE)).thenReturn(false);
+
+        InternalUserSummaryResponse response = service.getUserSummary(11L);
+
+        assertThat(response.name()).isEqualTo("김바로");
+        assertThat(response.status()).isEqualTo(MemberStatus.PENDING);
+        assertThat(response.primaryAccountSet()).isFalse();
+        assertThat(response.pinSet()).isFalse();
+    }
+
+    @Test
+    void 정확히_7일이_지난_PENDING_회원은_복호화_없이_EXPIRED와_null로_반환한다() {
+        Member expiredPending = createMember(12L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.PENDING, null, NOW.minus(Duration.ofDays(7)));
+        when(memberRepository.findById(12L)).thenReturn(Optional.of(expiredPending));
+
+        InternalUserSummaryResponse response = service.getUserSummary(12L);
+
+        assertThat(response.status()).isEqualTo(MemberStatus.EXPIRED);
+        assertThat(response.name()).isNull();
+        assertThat(response.birthDate()).isNull();
+        assertThat(response.phoneMasked()).isNull();
+        assertThat(response.loginId()).isNull();
+        assertThat(response.primaryAccountSet()).isFalse();
+        assertThat(response.pinSet()).isFalse();
+        verifyNoInteractions(piiCryptoService, memberCredentialRepository, memberBankAccountRepository);
+    }
+
+    @Test
+    void 탈퇴_회원은_복호화_없이_WITHDRAWN과_개인정보_null로_반환한다() {
+        Member withdrawn = createMember(13L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.WITHDRAWN, "$2a$pin", NOW.minus(Duration.ofDays(30)));
+        when(memberRepository.findById(13L)).thenReturn(Optional.of(withdrawn));
+
+        InternalUserSummaryResponse response = service.getUserSummary(13L);
+
+        assertThat(response.status()).isEqualTo(MemberStatus.WITHDRAWN);
+        assertThat(response.name()).isNull();
+        assertThat(response.primaryAccountSet()).isFalse();
+        assertThat(response.pinSet()).isFalse();
+        verifyNoInteractions(piiCryptoService, memberCredentialRepository, memberBankAccountRepository);
+    }
+
+    @Test
+    void userId가_0_이하면_400_미존재면_404를_반환한다() {
+        assertThatThrownBy(() -> service.getUserSummary(0L))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(CommonErrorCode.VALIDATION_FAILED);
+
+        when(memberRepository.findById(999L)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.getUserSummary(999L))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(CommonErrorCode.NOT_FOUND);
+    }
+
+    @Test
+    void 저장된_휴대폰_암호문이_손상되었으면_500_IllegalStateException으로_전파한다() {
+        Member member = createMember(14L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.ACTIVE, "$2a$pin", NOW.minus(Duration.ofDays(1)));
+        when(memberRepository.findById(14L)).thenReturn(Optional.of(member));
+        when(piiCryptoService.decryptPhone(ENC_PHONE)).thenThrow(new IllegalArgumentException("손상된 암호문"));
+
+        assertThatThrownBy(() -> service.getUserSummary(14L))
+            .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void 복호화된_휴대폰_번호가_순수_숫자_10_11자리가_아니면_500_IllegalStateException을_던진다() {
+        Member member = createMember(15L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.ACTIVE, "$2a$pin", NOW.minus(Duration.ofDays(1)));
+        when(memberRepository.findById(15L)).thenReturn(Optional.of(member));
+        when(piiCryptoService.decryptPhone(ENC_PHONE)).thenReturn("1234", "010abc12345678");
+
+        assertThatThrownBy(() -> service.getUserSummary(15L))
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> service.getUserSummary(15L))
+            .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void 만료_직전_1ms인_PENDING_회원은_유효한_PENDING으로_실명을_반환한다() {
+        Member almostExpired = createMember(
+            16L, "이바로", LocalDate.of(1996, 1, 1), ENC_PHONE, MemberStatus.PENDING, null,
+            NOW.minus(Duration.ofDays(7)).plusMillis(1)
+        );
+        when(memberRepository.findById(16L)).thenReturn(Optional.of(almostExpired));
+        when(piiCryptoService.decryptPhone(ENC_PHONE)).thenReturn("01012345678");
+        when(memberCredentialRepository.findByMbrSnAndCertTypeCd(16L, CredentialType.LOCAL)).thenReturn(Optional.empty());
+        when(memberBankAccountRepository.existsByMbrSnAndRprsYnTrueAndSttsCd(16L, MemberBankAccountStatus.ACTIVE)).thenReturn(false);
+
+        InternalUserSummaryResponse response = service.getUserSummary(16L);
+
+        assertThat(response.status()).isEqualTo(MemberStatus.PENDING);
+        assertThat(response.name()).isEqualTo("이바로");
+        assertThat(response.loginId()).isNull();
+    }
+
+    @Test
+    void DB에_이미_EXPIRED로_저장된_회원은_요약에서_복호화_없이_null로_반환한다() {
+        Member expired = createMember(17L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.EXPIRED, null, NOW.minus(Duration.ofDays(30)));
+        when(memberRepository.findById(17L)).thenReturn(Optional.of(expired));
+
+        InternalUserSummaryResponse response = service.getUserSummary(17L);
+
+        assertThat(response.status()).isEqualTo(MemberStatus.EXPIRED);
+        assertThat(response.name()).isNull();
+        verifyNoInteractions(piiCryptoService, memberCredentialRepository, memberBankAccountRepository);
+    }
+
+    // ==================== INT-USR-02 ====================
+
+    @Test
+    void 로그인_아이디로_ACTIVE_회원을_조회하면_마스킹_실명과_휴대폰_뒤_4자리를_반환한다() {
+        MemberCredential cred = createLocalCredential(20L, "baro2026");
+        Member member = createMember(20L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.ACTIVE, "$2a$pin", NOW.minus(Duration.ofDays(5)));
+        when(memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, "baro2026")).thenReturn(Optional.of(cred));
+        when(memberRepository.findById(20L)).thenReturn(Optional.of(member));
+        when(piiCryptoService.decryptPhone(ENC_PHONE)).thenReturn("01012340078");
+
+        InternalUserLookupResponse response = service.findUserByLoginId(" baro2026 ");
+
+        assertThat(response.userId()).isEqualTo(20L);
+        assertThat(response.nameMasked()).isEqualTo("홍*동");
+        assertThat(response.phoneLast4()).isEqualTo("0078");
+        assertThat(response.status()).isEqualTo(MemberStatus.ACTIVE);
+        assertThat(response.toString()).doesNotContain("홍*동", "0078");
+    }
+
+    @Test
+    void 만료된_PENDING_또는_EXPIRED_계정은_아이디_조회에서_404_NOT_FOUND를_반환한다() {
+        MemberCredential cred = createLocalCredential(21L, "expired01");
+        Member expiredPending = createMember(21L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.PENDING, null, NOW.minus(Duration.ofDays(7)));
+        when(memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, "expired01")).thenReturn(Optional.of(cred));
+        when(memberRepository.findById(21L)).thenReturn(Optional.of(expiredPending));
+
+        assertThatThrownBy(() -> service.findUserByLoginId("expired01"))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(CommonErrorCode.NOT_FOUND);
+        verifyNoInteractions(piiCryptoService);
+    }
+
+    @Test
+    void 탈퇴_회원은_아이디_조회에서_개인정보_없이_WITHDRAWN을_반환한다() {
+        MemberCredential cred = createLocalCredential(22L, "left01");
+        Member withdrawn = createMember(22L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.WITHDRAWN, null, NOW.minus(Duration.ofDays(20)));
+        when(memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, "left01")).thenReturn(Optional.of(cred));
+        when(memberRepository.findById(22L)).thenReturn(Optional.of(withdrawn));
+
+        InternalUserLookupResponse response = service.findUserByLoginId("left01");
+
+        assertThat(response.userId()).isEqualTo(22L);
+        assertThat(response.nameMasked()).isNull();
+        assertThat(response.phoneLast4()).isNull();
+        assertThat(response.status()).isEqualTo(MemberStatus.WITHDRAWN);
+        verifyNoInteractions(piiCryptoService);
+    }
+
+    @Test
+    void 아이디가_공백이거나_50자를_초과하면_400_VALIDATION_FAILED를_반환한다() {
+        assertThatThrownBy(() -> service.findUserByLoginId("   "))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(CommonErrorCode.VALIDATION_FAILED);
+
+        assertThatThrownBy(() -> service.findUserByLoginId("a".repeat(51)))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode")
+            .isEqualTo(CommonErrorCode.VALIDATION_FAILED);
+    }
+
+    private Member createMember(
+        Long sn,
+        String name,
+        LocalDate birthDate,
+        byte[] telnoEnc,
+        MemberStatus status,
+        String pinHash,
+        Instant crtDt
+    ) {
+        Member member = Member.builder()
+            .rlnm(name)
+            .brdt(birthDate)
+            .telnoEnc(telnoEnc)
+            .sttsCd(status)
+            .crtDt(crtDt)
+            .mdfcnDt(crtDt)
+            .build();
+        ReflectionTestUtils.setField(member, "sn", sn);
+        ReflectionTestUtils.setField(member, "pinHash", pinHash);
+        return member;
+    }
+
+    private MemberCredential createLocalCredential(Long memberSn, String loginId) {
+        MemberCredential cred = MemberCredential.builder()
+            .mbrSn(memberSn)
+            .certTypeCd(CredentialType.LOCAL)
+            .lgnId(loginId)
+            .pswdHash("$2a$hash")
+            .crtDt(NOW)
+            .build();
+        ReflectionTestUtils.setField(cred, "sn", memberSn * 10);
+        return cred;
+    }
+}

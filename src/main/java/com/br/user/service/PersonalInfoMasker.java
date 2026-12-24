@@ -50,4 +50,55 @@ public final class PersonalInfoMasker {
         }
         return stripped.substring(0, 2) + "*".repeat(stripped.length() - 2);
     }
+
+    /**
+     * 실명 마스킹 (코드 포인트 단위):
+     * - 1자: {@code *}
+     * - 2자: {@code 김*}
+     * - 3자 이상 순수 한글: 첫 글자 + 중간 {@code *} + 마지막 글자 ({@code 홍*동}, {@code 남**수})
+     * - 영문·혼합 이름: 첫 글자 + 나머지 {@code *} ({@code J********})
+     */
+    public static String maskName(String rawName) {
+        if (rawName == null || rawName.isBlank()) {
+            return null;
+        }
+        int[] codePoints = rawName.codePoints()
+            .filter(cp -> !Character.isWhitespace(cp) && !Character.isSpaceChar(cp))
+            .toArray();
+        int len = codePoints.length;
+        if (len == 0) {
+            return null;
+        }
+        if (len == 1) {
+            return "*";
+        }
+        String first = new String(codePoints, 0, 1);
+        if (len == 2) {
+            return first + "*";
+        }
+        boolean allHangul = true;
+        for (int cp : codePoints) {
+            if (cp < 0xAC00 || cp > 0xD7A3) {
+                allHangul = false;
+                break;
+            }
+        }
+        if (allHangul) {
+            String last = new String(codePoints, len - 1, 1);
+            return first + "*".repeat(len - 2) + last;
+        }
+        return first + "*".repeat(len - 1);
+    }
+
+    /** 휴대폰 번호에서 숫자만 추출해 뒤 4자리를 반환한다 (앞자리 0 보존, 4자리 미만 시 null). */
+    public static String extractPhoneLast4(String rawPhone) {
+        if (rawPhone == null || rawPhone.isBlank()) {
+            return null;
+        }
+        String digits = rawPhone.replaceAll("[^0-9]", "");
+        if (digits.length() < 4) {
+            return null;
+        }
+        return digits.substring(digits.length() - 4);
+    }
 }
