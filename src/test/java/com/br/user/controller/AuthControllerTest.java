@@ -16,12 +16,14 @@ import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.common.error.GlobalExceptionHandler;
 import com.br.common.web.CommonWebConfig;
+import com.br.user.dto.FindLoginIdResponse;
 import com.br.user.dto.LoginResponse;
 import com.br.user.dto.TokenPair;
 import com.br.user.dto.TokenRefreshRequest;
 import com.br.user.dto.TokenRefreshResponse;
 import com.br.user.event.UserLoggedOutEventPublisher;
 import com.br.user.repository.MemberSessionRepository;
+import com.br.user.service.AccountRecoveryService;
 import com.br.user.service.AuthService;
 import com.br.user.service.LogoutService;
 import com.br.user.service.TokenRefreshService;
@@ -62,6 +64,8 @@ class AuthControllerTest {
     private AuthService authService;
     @MockitoBean
     private TokenRefreshService tokenRefreshService;
+    @MockitoBean
+    private AccountRecoveryService accountRecoveryService;
     @MockitoBean
     private MemberSessionRepository sessions;
     @MockitoBean
@@ -266,5 +270,100 @@ class AuthControllerTest {
                 .content(VALID_BODY))
             .andExpect(status().isTooManyRequests())
             .andExpect(jsonPath("$.code").value("RATE_LIMITED"));
+    }
+
+    @Test
+    void 아이디_찾기_성공시_200_OK와_마스킹_아이디_가입일_재설정_토큰을_반환한다() throws Exception {
+        Instant joinedAt = Instant.parse("2026-12-10T01:00:00Z");
+        when(accountRecoveryService.findLoginId(any()))
+            .thenReturn(new FindLoginIdResponse("ba******", joinedAt, "vt_reset_token"));
+
+        mockMvc.perform(post("/api/v1/auth/find-login-id")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"verificationToken": "vt_find_token"}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.maskedLoginId").value("ba******"))
+            .andExpect(jsonPath("$.createdAt").value("2026-12-10T01:00:00Z"))
+            .andExpect(jsonPath("$.passwordResetToken").value("vt_reset_token"));
+    }
+
+    @Test
+    void 아이디_찾기_확인_토큰_누락시_400_VALIDATION_FAILED를_반환한다() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/find-login-id")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"verificationToken": " "}
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        verifyNoInteractions(accountRecoveryService);
+    }
+
+    @Test
+    void 아이디_찾기_계정_미존재시_404_ACCOUNT_NOT_FOUND를_반환한다() throws Exception {
+        when(accountRecoveryService.findLoginId(any()))
+            .thenThrow(new BusinessException(UserErrorCode.ACCOUNT_NOT_FOUND));
+
+        mockMvc.perform(post("/api/v1/auth/find-login-id")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"verificationToken": "vt_find_token"}
+                    """))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.code").value("ACCOUNT_NOT_FOUND"));
+    }
+
+    @Test
+    void 비밀번호_재설정_성공시_204_NO_CONTENT를_반환한다() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/password/reset")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "verificationToken": "vt_reset_token",
+                      "newPassword": "NewPassword1!",
+                      "newPasswordConfirm": "NewPassword1!"
+                    }
+                    """))
+            .andExpect(status().isNoContent())
+            .andExpect(content().string(""));
+        verify(accountRecoveryService).resetPassword(any());
+    }
+
+    @Test
+    void 비밀번호_재설정_필수값_누락시_400_VALIDATION_FAILED를_반환한다() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/password/reset")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"verificationToken": "vt_reset_token", "newPassword": "", "newPasswordConfirm": ""}
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        verifyNoInteractions(accountRecoveryService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "VERIFICATION_TOKEN_INVALID",
+        "PASSWORD_POLICY",
+        "PASSWORD_CONFIRM_MISMATCH",
+        "PASSWORD_SAME_AS_BEFORE"
+    })
+    void 비밀번호_재설정_422_업무_오류를_명세_코드로_반환한다(String errorCode) throws Exception {
+        doThrow(new BusinessException(UserErrorCode.valueOf(errorCode)))
+            .when(accountRecoveryService).resetPassword(any());
+
+        mockMvc.perform(post("/api/v1/auth/password/reset")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "verificationToken": "vt_reset_token",
+                      "newPassword": "NewPassword1!",
+                      "newPasswordConfirm": "NewPassword1!"
+                    }
+                    """))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.code").value(errorCode));
     }
 }

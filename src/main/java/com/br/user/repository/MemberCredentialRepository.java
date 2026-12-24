@@ -30,4 +30,24 @@ public interface MemberCredentialRepository extends JpaRepository<MemberCredenti
          where c.sn = :sn
         """)
     int updateLastLoginAt(@Param("sn") Long sn, @Param("now") Instant now);
+
+    /**
+     * 비밀번호 재설정·변경 시 현재 비밀번호 해시가 일치할 때만 조건부로 새 비밀번호 해시를 반영한다.
+     * 동시 비밀번호 변경 요청이 서로 덮어쓰는 경합을 차단한다.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+        update MemberCredential c
+           set c.pswdHash = :newPasswordHash,
+               c.mdfcnDt = :now
+         where c.sn = :sn
+           and c.certTypeCd = com.br.user.entity.CredentialType.LOCAL
+           and c.pswdHash = :expectedCurrentHash
+        """)
+    int updatePasswordHashIfMatches(
+        @Param("sn") Long sn,
+        @Param("expectedCurrentHash") String expectedCurrentHash,
+        @Param("newPasswordHash") String newPasswordHash,
+        @Param("now") Instant now
+    );
 }

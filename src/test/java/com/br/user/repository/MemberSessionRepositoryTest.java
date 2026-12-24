@@ -64,6 +64,17 @@ class MemberSessionRepositoryTest {
     }
 
     @Test
+    void 회원_세션_전체_삭제는_기존_스냅샷을_반환하고_없으면_빈_값을_반환한다() {
+        when(stringRedisTemplate.execute(
+            MemberSessionRepository.DELETE_SESSION_AND_RETURN_SNAPSHOT_SCRIPT, List.of("session:10")
+        )).thenReturn(List.of("sid-1", "USER", "dev-1"), List.of());
+
+        assertThat(repository.deleteSession(10L))
+            .contains(new MemberSessionRepository.SessionSnapshot("sid-1", "USER", "dev-1"));
+        assertThat(repository.deleteSession(10L)).isEmpty();
+    }
+
+    @Test
     void 예상_sid가_공백이면_Valkey를_호출하지_않는다() {
         assertThat(repository.deleteSessionIfSidMatches(10L, " ")).isFalse();
         verifyNoInteractions(stringRedisTemplate);

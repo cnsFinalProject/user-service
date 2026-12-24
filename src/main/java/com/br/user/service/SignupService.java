@@ -80,13 +80,6 @@ public class SignupService {
     /** 가입 요청(API-USR-02) Valkey 임시 예약 기한: 30분 */
     private static final Duration SIGNUP_REQUEST_TTL = Duration.ofMinutes(30);
 
-    /** BCrypt 최대 입력 길이(UTF-8 기준 72바이트 초과 시 BCryptPasswordEncoder가 예외를 던진다) */
-    private static final int MAX_PASSWORD_BYTES = 72;
-
-    /** 비밀번호 정책: 8자 이상, 영문 소문자·숫자·특수문자 각 1개 이상 포함, 공백 금지 */
-    private static final Pattern PASSWORD_POLICY_PATTERN =
-        Pattern.compile("^(?=.*[a-z])(?=.*\\d)(?=.*[^a-zA-Z0-9\\s])\\S{8,}$");
-
     /** 표준 UUID(8-4-4-4-12) 형식. Java UUID.fromString()의 축약형(예: 1-2-3-4-5) 허용을 차단한다. */
     private static final Pattern STANDARD_UUID_PATTERN =
         Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
@@ -130,12 +123,7 @@ public class SignupService {
     @Transactional(readOnly = true)
     public SignupStartResponse startSignup(SignupStartRequest request) {
         // 1단계: 비밀번호 정책(8자 이상, 소문자/숫자/특수문자, UTF-8 72바이트 이하) 및 확인 일치 검증
-        if (!isValidPassword(request.password())) {
-            throw new BusinessException(UserErrorCode.PASSWORD_POLICY);
-        }
-        if (!request.password().equals(request.passwordConfirm())) {
-            throw new BusinessException(UserErrorCode.PASSWORD_CONFIRM_MISMATCH);
-        }
+        PasswordPolicyValidator.validate(request.password(), request.passwordConfirm());
 
         // 2단계: DB에 이미 유효하게 점유된 아이디인지 확인 (7일 지난 PENDING은 재가입 허용)
         if (isLoginIdOccupiedInDb(request.loginId())) {
@@ -594,12 +582,6 @@ public class SignupService {
     private static boolean isAdult(LocalDate birthDate, Instant now) {
         LocalDate todayKst = now.atZone(KOREA_ZONE).toLocalDate();
         return !birthDate.plusYears(ADULT_AGE_YEARS).isAfter(todayKst);
-    }
-
-    /** 비밀번호 형식 정책과 BCrypt 72바이트 상한(UTF-8 기준)을 함께 검사한다. */
-    private boolean isValidPassword(String password) {
-        return PASSWORD_POLICY_PATTERN.matcher(password).matches()
-            && password.getBytes(StandardCharsets.UTF_8).length <= MAX_PASSWORD_BYTES;
     }
 
     /** DB에서 해당 아이디가 유효하게 점유 중인지 확인한다 (7일 경과 PENDING은 점유 해제 대상). */

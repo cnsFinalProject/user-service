@@ -164,6 +164,24 @@ public class MemberSessionRepository {
         Long.class
     );
 
+    /**
+     * 회원의 현재 활성 세션을 조건 없이 원자 삭제하고, 직전에 존재했던 세션 스냅샷(sid, tokenType, deviceId)을 반환한다.
+     * 비밀번호 재설정(API-USR-18)·회원 탈퇴·관리자 정지 등 계정 전체 세션 강제 종료에 사용한다.
+     * KEYS: [1] session:{memberSn}
+     */
+    @SuppressWarnings("rawtypes")
+    static final DefaultRedisScript<List> DELETE_SESSION_AND_RETURN_SNAPSHOT_SCRIPT = new DefaultRedisScript<>(
+        """
+        local vals = redis.call('hmget', KEYS[1], 'sid', 'tokenType', 'deviceId')
+        redis.call('del', KEYS[1])
+        if not vals[1] or vals[1] == '' then
+            return {}
+        end
+        return {vals[1], vals[2] or '', vals[3] or ''}
+        """,
+        List.class
+    );
+
     private final StringRedisTemplate stringRedisTemplate;
 
     /** @return 성공 1, 세션 없음 0, 유형 불일치 -1, 세션 교체 -2, 토큰 해시 불일치 -3 */
@@ -197,6 +215,27 @@ public class MemberSessionRepository {
             expectedSid
         );
         return Long.valueOf(1L).equals(result);
+    }
+
+    /**
+     * 회원의 활성 세션 키({@code session:{memberSn}})를 조건 없이 원자 삭제하고,
+     * 직전에 활성 세션이 있었다면 스냅샷(sid, tokenType, deviceId)을 반환한다.
+     */
+    public Optional<SessionSnapshot> deleteSession(Long memberSn) {
+        List<?> result = stringRedisTemplate.execute(
+            DELETE_SESSION_AND_RETURN_SNAPSHOT_SCRIPT,
+            List.of(SESSION_KEY_PREFIX + memberSn)
+        );
+        if (result == null || result.size() < 3 || result.get(0) == null) {
+            return Optional.empty();
+        }
+        String sid = String.valueOf(result.get(0));
+        if (sid.isBlank()) {
+            return Optional.empty();
+        }
+        String tokenType = result.get(1) != null ? String.valueOf(result.get(1)) : "";
+        String deviceId = result.get(2) != null ? String.valueOf(result.get(2)) : "";
+        return Optional.of(new SessionSnapshot(sid, tokenType, deviceId));
     }
 
     public void saveSession(

@@ -2,10 +2,14 @@ package com.br.user.controller;
 
 import com.br.common.auth.AuthUser;
 import com.br.common.auth.CurrentUser;
+import com.br.user.dto.FindLoginIdRequest;
+import com.br.user.dto.FindLoginIdResponse;
 import com.br.user.dto.LoginRequest;
 import com.br.user.dto.LoginResponse;
+import com.br.user.dto.PasswordResetRequest;
 import com.br.user.dto.TokenRefreshRequest;
 import com.br.user.dto.TokenRefreshResponse;
+import com.br.user.service.AccountRecoveryService;
 import com.br.user.service.AuthService;
 import com.br.user.service.LogoutService;
 import com.br.user.service.TokenRefreshService;
@@ -31,6 +35,7 @@ public class AuthController {
     private final AuthService authService;
     private final TokenRefreshService tokenRefreshService;
     private final LogoutService logoutService;
+    private final AccountRecoveryService accountRecoveryService;
 
     @Operation(summary = "API-USR-11 / F-USR-03 일반 로그인(ID/PW)")
     @PostMapping("/login")
@@ -56,5 +61,18 @@ public class AuthController {
         @RequestHeader(value = "X-Device-Id", required = false) String deviceId
     ) {
         logoutService.logout(user.userId(), sessionId, deviceId);
+    }
+
+    @Operation(summary = "API-USR-17 / F-USR-04-1 아이디 찾기")
+    @PostMapping("/find-login-id")
+    public FindLoginIdResponse findLoginId(@Valid @RequestBody FindLoginIdRequest request) {
+        return accountRecoveryService.findLoginId(request);
+    }
+
+    @Operation(summary = "API-USR-18 / F-USR-04-2 비밀번호 재설정")
+    @PostMapping("/password/reset")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void resetPassword(@Valid @RequestBody PasswordResetRequest request) {
+        accountRecoveryService.resetPassword(request);
     }
 }
