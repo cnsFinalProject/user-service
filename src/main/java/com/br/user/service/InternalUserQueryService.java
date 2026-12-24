@@ -162,10 +162,9 @@ public class InternalUserQueryService {
         } catch (IllegalArgumentException e) {
             throw new IllegalStateException("저장된 휴대폰 번호 암호문 형식이 올바르지 않습니다.", e);
         }
-        String digits = decrypted != null ? decrypted.replaceAll("[^0-9]", "") : "";
-        if (digits.length() < 10 || digits.length() > 11) {
+        if (decrypted == null || !decrypted.matches("[0-9]{10,11}")) {
             throw new IllegalStateException("복호화된 휴대폰 번호 형식이 올바르지 않습니다.");
         }
-        return digits;
+        return decrypted;
     }
 }

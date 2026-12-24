@@ -22,7 +22,6 @@ import java.time.LocalDate;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
@@ -32,16 +31,15 @@ import org.springframework.test.web.servlet.MockMvc;
 
 @ActiveProfiles("test")
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest
+@SpringBootTest(properties = "SERVICE_TOKEN=" + InternalUserQueryIntegrationTest.TEST_SERVICE_TOKEN)
 @AutoConfigureMockMvc
 @DisplayName("INT-USR-01·02 실제 MariaDB 조회 및 ServiceTokenInterceptor 통합 검증")
 class InternalUserQueryIntegrationTest {
 
+    static final String TEST_SERVICE_TOKEN = "integration-test-service-token";
+
     @Autowired
     private MockMvc mockMvc;
-
-    @Value("${service.token:}")
-    private String configuredServiceToken;
 
     @Autowired
     private MemberRepository memberRepository;
@@ -153,13 +151,18 @@ class InternalUserQueryIntegrationTest {
             assertThat(lookup.phoneLast4()).isEqualTo("0099");
             assertThat(lookup.status()).isEqualTo(MemberStatus.ACTIVE);
 
-            if (configuredServiceToken != null && !configuredServiceToken.isBlank()) {
-                mockMvc.perform(get("/internal/users/{userId}/summary", memberSn)
-                        .header(ServiceTokenInterceptor.HEADER, configuredServiceToken))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.name").value("홍길동"))
-                    .andExpect(jsonPath("$.primaryAccountSet").value(true));
-            }
+            mockMvc.perform(get("/internal/users/{userId}/summary", memberSn)
+                    .header(ServiceTokenInterceptor.HEADER, TEST_SERVICE_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("홍길동"))
+                .andExpect(jsonPath("$.primaryAccountSet").value(true));
+
+            mockMvc.perform(get("/internal/users/by-login-id/{loginId}", "baro_internal_it")
+                    .header(ServiceTokenInterceptor.HEADER, TEST_SERVICE_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(memberSn))
+                .andExpect(jsonPath("$.nameMasked").value("홍*동"))
+                .andExpect(jsonPath("$.phoneLast4").value("0099"));
         } finally {
             if (primaryAccountSn != null) {
                 memberBankAccountRepository.deleteById(primaryAccountSn);

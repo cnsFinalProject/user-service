@@ -156,11 +156,13 @@ class InternalUserQueryServiceTest {
     }
 
     @Test
-    void 복호화된_휴대폰_번호가_10_11자리가_아니면_500_IllegalStateException을_던진다() {
+    void 복호화된_휴대폰_번호가_순수_숫자_10_11자리가_아니면_500_IllegalStateException을_던진다() {
         Member member = createMember(15L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.ACTIVE, "$2a$pin", NOW.minus(Duration.ofDays(1)));
         when(memberRepository.findById(15L)).thenReturn(Optional.of(member));
-        when(piiCryptoService.decryptPhone(ENC_PHONE)).thenReturn("1234");
+        when(piiCryptoService.decryptPhone(ENC_PHONE)).thenReturn("1234", "010abc12345678");
 
+        assertThatThrownBy(() -> service.getUserSummary(15L))
+            .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> service.getUserSummary(15L))
             .isInstanceOf(IllegalStateException.class);
     }
