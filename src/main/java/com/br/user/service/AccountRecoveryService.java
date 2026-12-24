@@ -151,11 +151,11 @@ public class AccountRecoveryService {
                 throw new BusinessException(CommonErrorCode.INVALID_STATE);
             }
 
-            // 10단계: 해당 회원의 Valkey 활성 세션 전체 강제 삭제 (실패 시 1회 재시도 후 503)
-            terminatedSession = deleteMemberSessionWithRetry(memberSn);
-
-            // 11단계: 기존 로그인 실패 카운터 초기화 (부수 정리이므로 실패 시 경고 로그만 기록)
+            // 10단계: 기존 로그인 실패 카운터 초기화 (세션 삭제 실패와 무관하게 비밀번호 변경 뒤 수행)
             clearLoginFailuresSafely(account.credentialSn());
+
+            // 11단계: 해당 회원의 Valkey 활성 세션 전체 강제 삭제 (실패 시 1회 재시도 후 503)
+            terminatedSession = deleteMemberSessionWithRetry(memberSn);
 
             log.info("비밀번호 재설정이 완료되었습니다. memberSn={}, sessionTerminated={}",
                 memberSn, terminatedSession.isPresent());

@@ -264,4 +264,18 @@ class MemberSessionConcurrencyTest {
             Duration.between(beforeRead, expiry).toMillis() + 1000
         );
     }
+
+    @Test
+    void 비밀번호_재설정_전체_세션_삭제는_기존_스냅샷을_반환하고_키를_완전히_제거한다() {
+        long replaced = repository.replaceSessionCas(
+            MEMBER_SN, "", "sid-reset", "rt-hash", "USER", "dev-reset", initialExpiry, now
+        );
+        assertThat(replaced).isEqualTo(1L);
+
+        var deleted = repository.deleteSession(MEMBER_SN);
+
+        assertThat(deleted).contains(new MemberSessionRepository.SessionSnapshot("sid-reset", "USER", "dev-reset"));
+        assertThat(redis.hasKey(KEY)).isFalse();
+        assertThat(repository.deleteSession(MEMBER_SN)).isEmpty();
+    }
 }

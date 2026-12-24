@@ -54,7 +54,9 @@ class PasswordPolicyValidatorTest {
         "abcdefg1",     // 특수문자 없음
         "abc 1234!",    // 공백 포함
         " abcd123!",    // 앞 공백(strip 금지)
-        "abcd123! "     // 뒤 공백(strip 금지)
+        "abcd123! ",    // 뒤 공백(strip 금지)
+        "a1!\u2003bcde", // 유니코드 EM SPACE(U+2003)
+        "a1!\u00A0bcde"  // 유니코드 NBSP(U+00A0)
     })
     void 정책_위반_비밀번호는_422_PASSWORD_POLICY를_던진다(String invalidPassword) {
         assertThatThrownBy(() -> PasswordPolicyValidator.validate(invalidPassword, invalidPassword))

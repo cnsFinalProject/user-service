@@ -36,10 +36,15 @@ public final class PasswordPolicyValidator {
         }
     }
 
-    /** 비밀번호 형식 정책과 BCrypt 72바이트 상한(UTF-8 기준)을 함께 검사한다. */
+    /** 비밀번호 형식 정책과 BCrypt 72바이트 상한(UTF-8 기준), 유니코드 공백 차단을 함께 검사한다. */
     public static boolean isValidFormat(String password) {
         return password != null
+            && !containsUnicodeWhitespace(password)
             && PASSWORD_POLICY_PATTERN.matcher(password).matches()
             && password.getBytes(StandardCharsets.UTF_8).length <= MAX_PASSWORD_BYTES;
+    }
+
+    private static boolean containsUnicodeWhitespace(String value) {
+        return value.codePoints().anyMatch(cp -> Character.isWhitespace(cp) || Character.isSpaceChar(cp));
     }
 }

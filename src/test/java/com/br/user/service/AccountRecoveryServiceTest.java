@@ -350,6 +350,7 @@ class AccountRecoveryServiceTest {
             .extracting("errorCode")
             .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE);
 
+        verify(loginFailureRepository).clearFailures("cred:100");
         verify(memberSessionRepository, times(2)).deleteSession(42L);
         verify(memberSessionRepository).releaseMemberLifecycleLock(eq(42L), anyString());
     }
