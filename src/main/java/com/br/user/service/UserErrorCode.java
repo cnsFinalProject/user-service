@@ -26,7 +26,10 @@ public enum UserErrorCode implements ErrorCode {
     CONSENT_REQUIRED(HttpStatus.UNPROCESSABLE_CONTENT, "오픈뱅킹 필수 약관에 모두 동의해 주세요."),
     LOGIN_FAILED(HttpStatus.UNAUTHORIZED, "아이디나 비밀번호가 맞지 않아요."),
     ACCOUNT_WITHDRAWN(HttpStatus.FORBIDDEN, "탈퇴한 계정이에요."),
-    ACCOUNT_SUSPENDED(HttpStatus.FORBIDDEN, "이용이 제한된 계정이에요. 고객센터에 문의해 주세요.");
+    ACCOUNT_SUSPENDED(HttpStatus.FORBIDDEN, "이용이 제한된 계정이에요. 고객센터에 문의해 주세요."),
+    VERIFICATION_TOKEN_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "본인인증 확인이 만료되었거나 유효하지 않아요. 다시 인증해 주세요."),
+    ACCOUNT_NOT_FOUND(HttpStatus.NOT_FOUND, "본인인증 정보로 가입된 계정을 찾지 못했어요."),
+    PASSWORD_SAME_AS_BEFORE(HttpStatus.UNPROCESSABLE_CONTENT, "지금 사용 중인 비밀번호와 같은 비밀번호는 쓸 수 없어요.");
 
     private final HttpStatus status;
     private final String message;
