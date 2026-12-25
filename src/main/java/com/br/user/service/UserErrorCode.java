@@ -29,7 +29,11 @@ public enum UserErrorCode implements ErrorCode {
     ACCOUNT_SUSPENDED(HttpStatus.FORBIDDEN, "이용이 제한된 계정이에요. 고객센터에 문의해 주세요."),
     VERIFICATION_TOKEN_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "본인인증 확인이 만료되었거나 유효하지 않아요. 다시 인증해 주세요."),
     ACCOUNT_NOT_FOUND(HttpStatus.NOT_FOUND, "본인인증 정보로 가입된 계정을 찾지 못했어요."),
-    PASSWORD_SAME_AS_BEFORE(HttpStatus.UNPROCESSABLE_CONTENT, "지금 사용 중인 비밀번호와 같은 비밀번호는 쓸 수 없어요.");
+    PASSWORD_SAME_AS_BEFORE(HttpStatus.UNPROCESSABLE_CONTENT, "지금 사용 중인 비밀번호와 같은 비밀번호는 쓸 수 없어요."),
+    PIN_NOT_SET(HttpStatus.FORBIDDEN, "PIN이 아직 설정되지 않았어요."),
+    PIN_LOCKED(HttpStatus.LOCKED, "PIN을 5번 틀려 잠겼어요. 본인인증 후 PIN을 다시 설정해 주세요."),
+    PIN_MISMATCH(HttpStatus.UNPROCESSABLE_CONTENT, "PIN이 일치하지 않아요."),
+    PIN_APPROVAL_INVALID(HttpStatus.FORBIDDEN, "PIN 승인 토큰이 유효하지 않거나 만료되었어요.");
 
     private final HttpStatus status;
     private final String message;
