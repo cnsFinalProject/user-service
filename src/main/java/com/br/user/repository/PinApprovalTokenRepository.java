@@ -186,6 +186,18 @@ public class PinApprovalTokenRepository {
         Instant now,
         Duration idempotencyTtl
     ) {
+        if (rawToken == null || rawToken.isBlank()) {
+            throw new IllegalArgumentException("승인 토큰은 비어 있을 수 없습니다.");
+        }
+        if (expectedPurpose == null) {
+            throw new IllegalArgumentException("예상 승인 용도는 필수입니다.");
+        }
+        if (operationId == null || operationId.isBlank()) {
+            throw new IllegalArgumentException("작업 식별자(operationId)는 비어 있을 수 없습니다.");
+        }
+        if (now == null || idempotencyTtl == null || idempotencyTtl.toMillis() <= 0) {
+            throw new IllegalArgumentException("멱등 보존 TTL은 0보다 커야 합니다.");
+        }
         String tokenHash = sha256Hex(rawToken.strip());
         String opHash = sha256Hex(operationId.strip());
 
@@ -199,7 +211,7 @@ public class PinApprovalTokenRepository {
             String.valueOf(idempotencyTtl.toMillis())
         );
         if (result == null || result.isEmpty()) {
-            return new ConsumeResult(false, "TOKEN_NOT_FOUND");
+            throw new IllegalStateException("PIN 승인 토큰 소비 Lua 스크립트가 비정상 빈 결과를 반환했습니다.");
         }
         boolean valid = "VALID".equals(String.valueOf(result.get(0)));
         String reason = result.size() > 1 && result.get(1) != null ? String.valueOf(result.get(1)) : "";
@@ -208,6 +220,10 @@ public class PinApprovalTokenRepository {
 
     /**
      * PIN 변경(API-USR-23) · PIN 재설정(API-USR-10) 시 해당 회원의 미사용 승인 토큰을 일괄 무효화한다.
+     *
+     * <p>호출 순서 불변식: 반드시 MariaDB {@code pin_hash} 변경 트랜잭션이 커밋된 뒤에 호출해야 한다.
+     * DB 커밋 전에 세대를 먼저 증가시키면, 진행 중인 구 PIN 검증 요청이 새 세대를 선조회해
+     * 구 PIN으로 새 세대 토큰을 발급하는 경합이 열릴 수 있다.
      */
     public void revokeAllForMember(long memberSn) {
         stringRedisTemplate.opsForValue().increment(generationKey(memberSn));

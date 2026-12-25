@@ -1,9 +1,11 @@
 package com.br.user.repository;
 
 import com.br.user.entity.IdentityVerification;
+import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -11,6 +13,17 @@ import org.springframework.data.repository.query.Param;
 public interface IdentityVerificationRepository extends JpaRepository<IdentityVerification, Long> {
 
     Optional<IdentityVerification> findByOffrCdAndOffrDlngId(String offrCd, String offrDlngId);
+
+    /**
+     * MariaDB REPEATABLE READ에서 INSERT IGNORE 중복(0건) 직후 이전 스냅샷이 아닌
+     * 최신 커밋 행을 읽기 위한 잠금 읽기(Current Read, FOR SHARE).
+     */
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("select iv from IdentityVerification iv where iv.offrCd = :offrCd and iv.offrDlngId = :offrDlngId")
+    Optional<IdentityVerification> findByOffrCdAndOffrDlngIdForShare(
+        @Param("offrCd") String offrCd,
+        @Param("offrDlngId") String offrDlngId
+    );
 
     /**
      * 팀 DB 규칙(7장 5번): 중복 키로 막는 감사 이력 저장은 INSERT IGNORE로 수행해

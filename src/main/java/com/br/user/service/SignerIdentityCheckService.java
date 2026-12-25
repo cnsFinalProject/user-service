@@ -59,6 +59,7 @@ public class SignerIdentityCheckService {
             verified = identityVerificationService.verify(identityVerificationId);
         } catch (BusinessException e) {
             if (e.getErrorCode() == UserErrorCode.IDENTITY_NOT_VERIFIED) {
+                log.warn("서명 본인인증이 포트원에서 완료되지 않았거나 거절되었습니다. userId={}", userId);
                 return new CheckIdentityVerificationResponse(false, null);
             }
             throw e;
@@ -91,7 +92,7 @@ public class SignerIdentityCheckService {
             now
         );
         if (!recordedOrRetry) {
-            log.warn("타 회원 또는 다른 목적의 본인인증 ID 재사용이 차단되었습니다. userId={}", userId);
+            log.warn("서명 본인인증 이력 검증(회원 상태·CI 변경 또는 타인·타목적 재사용)에 실패했습니다. userId={}", userId);
             return new CheckIdentityVerificationResponse(false, null);
         }
 

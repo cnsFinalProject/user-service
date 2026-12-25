@@ -72,7 +72,7 @@ public class SignerIdentityCheckPersistenceService {
             return true;
         }
         return identityVerificationRepository
-            .findByOffrCdAndOffrDlngId(PORTONE_PROVIDER_CODE, identityVerificationId)
+            .findByOffrCdAndOffrDlngIdForShare(PORTONE_PROVIDER_CODE, identityVerificationId)
             .map(record -> isSameSignerSignRetry(record, userId))
             .orElse(false);
     }

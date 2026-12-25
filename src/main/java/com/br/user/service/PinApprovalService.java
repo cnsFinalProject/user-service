@@ -50,6 +50,8 @@ public class PinApprovalService {
         try {
             expectedGeneration = tokenRepository.currentGeneration(memberSn);
         } catch (DataAccessException e) {
+            log.error("PIN 승인 세대 조회 중 Valkey 오류가 발생했습니다. memberSn={}, purpose={}",
+                memberSn, request.purpose(), e);
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
 
@@ -70,7 +72,10 @@ public class PinApprovalService {
             case UNAUTHENTICATED -> throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
             case FORBIDDEN -> throw new BusinessException(CommonErrorCode.FORBIDDEN);
             case PIN_NOT_SET -> throw new BusinessException(UserErrorCode.PIN_NOT_SET);
-            case LOCKED -> throw new BusinessException(UserErrorCode.PIN_LOCKED);
+            case LOCKED -> {
+                log.info("PIN 잠금 상태로 인증이 거절되었습니다. memberSn={}, purpose={}", memberSn, request.purpose());
+                throw new BusinessException(UserErrorCode.PIN_LOCKED);
+            }
             case PIN_CHANGED -> throw new BusinessException(CommonErrorCode.INVALID_STATE);
             case MISMATCH -> throw new BusinessException(
                 UserErrorCode.PIN_MISMATCH,
@@ -88,6 +93,8 @@ public class PinApprovalService {
                         APPROVAL_TOKEN_TTL
                     ).orElseThrow(() -> new BusinessException(CommonErrorCode.INVALID_STATE));
                 } catch (DataAccessException e) {
+                    log.error("PIN 승인 토큰 발급 중 Valkey 오류가 발생했습니다. memberSn={}, purpose={}",
+                        memberSn, request.purpose(), e);
                     throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
                 }
                 return new PinApprovalResponse(approvalToken, now.plus(APPROVAL_TOKEN_TTL));
@@ -115,6 +122,8 @@ public class PinApprovalService {
                 CONSUME_IDEMPOTENCY_TTL
             );
         } catch (DataAccessException e) {
+            log.error("PIN 승인 토큰 소비 중 Valkey 오류가 발생했습니다. userId={}, purpose={}, operationId={}",
+                request.userId(), request.purpose(), request.operationId(), e);
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
         return new ConsumePinApprovalResponse(result.valid(), result.reason());

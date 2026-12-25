@@ -22,6 +22,11 @@ import com.br.user.service.SignerIdentityCheckPersistenceService;
 import com.br.user.service.UserErrorCode;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -169,6 +174,28 @@ class PinApprovalAndSignerIntegrationTest {
                 .mdfcnDt(now)
                 .build());
             member2Sn = m2.getSn();
+
+            // 최초 저장 및 동일 회원 동시 2건 재시도(REPEATABLE READ Current Read) 모두 true
+            String concurrentVerId = "iv_sign_concurrent_" + System.nanoTime();
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            try {
+                CyclicBarrier barrier = new CyclicBarrier(2);
+                final long targetUser1 = member1Sn;
+                Callable<Boolean> task = () -> {
+                    barrier.await();
+                    return signerPersistenceService.recordOrVerifySignHistory(
+                        targetUser1, ci1, concurrentVerId, now, now
+                    );
+                };
+                Future<Boolean> f1 = pool.submit(task);
+                Future<Boolean> f2 = pool.submit(task);
+                assertThat(f1.get()).isTrue();
+                assertThat(f2.get()).isTrue();
+            } finally {
+                pool.shutdownNow();
+                identityVerificationRepository.findByOffrCdAndOffrDlngId("PORTONE", concurrentVerId)
+                    .ifPresent(iv -> identityVerificationRepository.deleteById(iv.getSn()));
+            }
 
             // 최초 저장 성공
             assertThat(signerPersistenceService.recordOrVerifySignHistory(member1Sn, ci1, verId, now, now)).isTrue();
