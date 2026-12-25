@@ -1,9 +1,11 @@
 package com.br.user.repository;
 
 import com.br.user.entity.Member;
+import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -58,5 +60,56 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
         @Param("cutoff") Instant cutoff,
         @Param("now") Instant now,
         @Param("modifierId") String modifierId
+    );
+
+    /**
+     * PIN 인증 실패 카운트·잠금 기록을 직렬화하기 위한 짧은 비관적 쓰기 락 조회.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select m from Member m where m.sn = :sn")
+    Optional<Member> findByIdForUpdate(@Param("sn") Long sn);
+
+    /**
+     * PIN 인증 성공 시 실패 횟수를 0으로 초기화한다 (PIN 해시가 검증 시점과 같고 미잠금인 ACTIVE 회원만).
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+        update Member m
+           set m.pinFailCnt = 0,
+               m.mdfcnDt = :now
+         where m.sn = :sn
+           and m.sttsCd = com.br.user.entity.MemberStatus.ACTIVE
+           and m.pinHash = :expectedPinHash
+           and m.pinLckDt is null
+           and m.pinFailCnt < 5
+        """)
+    int resetPinFailCountIfMatches(
+        @Param("sn") Long sn,
+        @Param("expectedPinHash") String expectedPinHash,
+        @Param("now") Instant now
+    );
+
+    /**
+     * PIN 인증 실패 시 실패 횟수를 기록하고 5회 도달 시 잠금 시각을 함께 설정한다.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+        update Member m
+           set m.pinFailCnt = :nextFailCnt,
+               m.pinLckDt = :lockDt,
+               m.mdfcnDt = :now
+         where m.sn = :sn
+           and m.sttsCd = com.br.user.entity.MemberStatus.ACTIVE
+           and m.pinHash = :expectedPinHash
+           and m.pinLckDt is null
+           and m.pinFailCnt = :expectedFailCnt
+        """)
+    int recordPinFailureIfMatches(
+        @Param("sn") Long sn,
+        @Param("expectedPinHash") String expectedPinHash,
+        @Param("expectedFailCnt") int expectedFailCnt,
+        @Param("nextFailCnt") int nextFailCnt,
+        @Param("lockDt") Instant lockDt,
+        @Param("now") Instant now
     );
 }

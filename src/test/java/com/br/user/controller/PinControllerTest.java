@@ -3,6 +3,7 @@ package com.br.user.controller;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -10,11 +11,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.common.error.GlobalExceptionHandler;
+import com.br.common.web.CommonWebConfig;
 import com.br.user.dto.CompleteSignupResponse;
+import com.br.user.dto.PinApprovalResponse;
 import com.br.user.dto.TokenPair;
+import com.br.user.service.PinApprovalService;
 import com.br.user.service.SignupCompleteService;
 import com.br.user.service.UserErrorCode;
 import java.time.Instant;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,8 +30,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(PinController.class)
-@Import(GlobalExceptionHandler.class)
-@DisplayName("API-USR-08 가입 완료(PIN·주계좌) 컨트롤러 검증 테스트")
+@Import({GlobalExceptionHandler.class, CommonWebConfig.class})
+@DisplayName("API-USR-08·09 PIN 설정 및 승인 토큰 발급 컨트롤러 검증 테스트")
 class PinControllerTest {
 
     private static final String VALID_BODY = """
@@ -46,6 +51,9 @@ class PinControllerTest {
 
     @MockitoBean
     private SignupCompleteService signupCompleteService;
+
+    @MockitoBean
+    private PinApprovalService pinApprovalService;
 
     @Test
     void 가입_완료_성공시_200_OK와_ACTIVE_상태_및_USER_토큰을_반환한다() throws Exception {
@@ -129,5 +137,69 @@ class PinControllerTest {
                 .content(VALID_BODY))
             .andExpect(status().isServiceUnavailable())
             .andExpect(jsonPath("$.code").value("UPSTREAM_UNAVAILABLE"));
+    }
+
+    @Test
+    void PIN_인증_성공시_200_OK와_1회용_승인_토큰을_반환한다() throws Exception {
+        Instant expiresAt = Instant.parse("2026-12-25T02:03:00Z");
+        when(pinApprovalService.issueApprovalToken(eq(10L), any()))
+            .thenReturn(new PinApprovalResponse("pat_token_value", expiresAt));
+
+        mockMvc.perform(post("/api/v1/me/pin/approvals")
+                .header("X-User-Id", "10")
+                .header("X-User-Role", "USER")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"pin": "258147", "purpose": "DISBURSE", "targetId": 55}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.approvalToken").value("pat_token_value"))
+            .andExpect(jsonPath("$.expiresAt").value("2026-12-25T02:03:00Z"));
+    }
+
+    @Test
+    void PIN_불일치시_422_PIN_MISMATCH와_remainingAttempts를_반환한다() throws Exception {
+        when(pinApprovalService.issueApprovalToken(eq(10L), any()))
+            .thenThrow(new BusinessException(UserErrorCode.PIN_MISMATCH, Map.of("remainingAttempts", 3)));
+
+        mockMvc.perform(post("/api/v1/me/pin/approvals")
+                .header("X-User-Id", "10")
+                .header("X-User-Role", "USER")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"pin": "111222", "purpose": "REPAY", "targetId": 77}
+                    """))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.code").value("PIN_MISMATCH"))
+            .andExpect(jsonPath("$.details.remainingAttempts").value(3));
+    }
+
+    @Test
+    void PIN_잠금시_423_PIN_LOCKED를_반환한다() throws Exception {
+        when(pinApprovalService.issueApprovalToken(eq(10L), any()))
+            .thenThrow(new BusinessException(UserErrorCode.PIN_LOCKED));
+
+        mockMvc.perform(post("/api/v1/me/pin/approvals")
+                .header("X-User-Id", "10")
+                .header("X-User-Role", "USER")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"pin": "258147", "purpose": "CHANGE_PIN"}
+                    """))
+            .andExpect(status().isLocked())
+            .andExpect(jsonPath("$.code").value("PIN_LOCKED"));
+    }
+
+    @Test
+    void PIN이_6자리_숫자가_아니면_400_VALIDATION_FAILED를_반환한다() throws Exception {
+        mockMvc.perform(post("/api/v1/me/pin/approvals")
+                .header("X-User-Id", "10")
+                .header("X-User-Role", "USER")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"pin": "12ab", "purpose": "CHANGE_PIN"}
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
     }
 }
