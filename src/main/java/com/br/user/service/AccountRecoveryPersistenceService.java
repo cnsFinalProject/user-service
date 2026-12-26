@@ -56,6 +56,27 @@ public class AccountRecoveryPersistenceService {
     }
 
     /**
+     * 로그인된 회원(API-USR-21 비밀번호 변경)의 ACTIVE 상태 및 LOCAL 자격증명을 회원번호로 조회한다.
+     */
+    @Transactional(readOnly = true)
+    public Optional<ActiveLocalAccount> findActiveLocalAccountByMemberSn(long memberSn) {
+        return memberRepository.findById(memberSn)
+            .filter(member -> member.getSttsCd() == MemberStatus.ACTIVE)
+            .flatMap(member ->
+                memberCredentialRepository.findByMbrSnAndCertTypeCd(member.getSn(), CredentialType.LOCAL)
+                    .filter(cred -> cred.getLgnId() != null && !cred.getLgnId().isBlank())
+                    .filter(cred -> cred.getPswdHash() != null && !cred.getPswdHash().isBlank())
+                    .map(cred -> new ActiveLocalAccount(
+                        member.getSn(),
+                        cred.getSn(),
+                        cred.getLgnId(),
+                        cred.getPswdHash(),
+                        member.getCrtDt()
+                    ))
+            );
+    }
+
+    /**
      * 현재 비밀번호 해시가 예상값과 일치할 때만 조건부로 새 비밀번호 해시를 반영한다.
      *
      * @return 1건 반영 성공 시 {@code true}, 동시 변경으로 불일치 시 {@code false}

@@ -10,6 +10,7 @@ import com.br.user.event.UserLoggedOutEventPublisher;
 import com.br.user.repository.LoginFailureRepository;
 import com.br.user.repository.MemberSessionRepository;
 import com.br.user.repository.MemberSessionRepository.SessionSnapshot;
+import com.br.user.repository.PasswordVerificationTokenRepository;
 import com.br.user.repository.VerificationTokenRepository;
 import com.br.user.repository.VerificationTokenRepository.VerificationTokenPayload;
 import com.br.user.service.AccountRecoveryPersistenceService.ActiveLocalAccount;
@@ -51,6 +52,7 @@ public class AccountRecoveryService {
     private static final int SESSION_DELETE_MAX_ATTEMPTS = 2;
 
     private final VerificationTokenRepository verificationTokenRepository;
+    private final PasswordVerificationTokenRepository passwordVerificationTokenRepository;
     private final AccountRecoveryPersistenceService persistenceService;
     private final MemberSessionRepository memberSessionRepository;
     private final LoginFailureRepository loginFailureRepository;
@@ -151,8 +153,9 @@ public class AccountRecoveryService {
                 throw new BusinessException(CommonErrorCode.INVALID_STATE);
             }
 
-            // 10단계: 기존 로그인 실패 카운터 초기화 (세션 삭제 실패와 무관하게 비밀번호 변경 뒤 수행)
+            // 10단계: 기존 로그인 실패 카운터 초기화 및 잔여 비밀번호 확인 토큰 무효화
             clearLoginFailuresSafely(account.credentialSn());
+            revokePasswordVerificationTokensSafely(memberSn);
 
             // 11단계: 해당 회원의 Valkey 활성 세션 전체 강제 삭제 (실패 시 1회 재시도 후 503)
             terminatedSession = deleteMemberSessionWithRetry(memberSn);
@@ -249,6 +252,14 @@ public class AccountRecoveryService {
             loginFailureRepository.clearFailures("cred:" + credentialSn);
         } catch (DataAccessException e) {
             log.warn("비밀번호 재설정 후 로그인 실패 카운터 초기화에 실패했습니다. credentialSn={}", credentialSn, e);
+        }
+    }
+
+    private void revokePasswordVerificationTokensSafely(Long memberSn) {
+        try {
+            passwordVerificationTokenRepository.revokeAllForMember(memberSn);
+        } catch (DataAccessException e) {
+            log.warn("비밀번호 재설정 후 잔여 비밀번호 확인 토큰 무효화에 실패했습니다. memberSn={}", memberSn, e);
         }
     }
 

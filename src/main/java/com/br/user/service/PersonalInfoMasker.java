@@ -101,4 +101,22 @@ public final class PersonalInfoMasker {
         }
         return digits.substring(digits.length() - 4);
     }
+
+    /**
+     * 계좌번호 마스킹: 앞 3자리와 뒤 3자리만 노출하고 중간은 가린다 (예: 9011234567123 → 901-***-***123).
+     * 6자리 이하 짧은 값은 뒤 3자리만 남기거나 전체 마스킹한다.
+     */
+    public static String maskAccountNumber(String rawAccountNumber) {
+        if (rawAccountNumber == null || rawAccountNumber.isBlank()) {
+            return "***";
+        }
+        String digits = rawAccountNumber.replaceAll("[^0-9]", "");
+        if (digits.length() <= 3) {
+            return "***";
+        }
+        if (digits.length() <= 6) {
+            return "***-" + digits.substring(digits.length() - 3);
+        }
+        return digits.substring(0, 3) + "-***-***" + digits.substring(digits.length() - 3);
+    }
 }

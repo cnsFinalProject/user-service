@@ -112,4 +112,52 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
         @Param("lockDt") Instant lockDt,
         @Param("now") Instant now
     );
+
+    /**
+     * API-USR-23 PIN 변경: 미잠금 ACTIVE 회원의 기존 PIN 해시가 일치할 때만 새 PIN 해시로 조건부 교체한다.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+        update Member m
+           set m.pinHash = :newPinHash,
+               m.pinFailCnt = 0,
+               m.pinLckDt = null,
+               m.lastMdfrId = :modifierId,
+               m.mdfcnDt = :now
+         where m.sn = :sn
+           and m.sttsCd = com.br.user.entity.MemberStatus.ACTIVE
+           and m.pinHash = :expectedPinHash
+           and m.pinLckDt is null
+           and m.pinFailCnt < 5
+        """)
+    int updatePinHashIfMatches(
+        @Param("sn") Long sn,
+        @Param("expectedPinHash") String expectedPinHash,
+        @Param("newPinHash") String newPinHash,
+        @Param("modifierId") String modifierId,
+        @Param("now") Instant now
+    );
+
+    /**
+     * API-USR-22 회원 탈퇴: ACTIVE 회원을 조건부로 WITHDRAWN 전환하고 탈퇴 시각 기록 및 PIN 정보를 초기화한다.
+     * ck_mbr_whdwl CHECK 제약((stts_cd = 'WITHDRAWN') = (whdwl_dt IS NOT NULL))을 충족한다.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+        update Member m
+           set m.sttsCd = com.br.user.entity.MemberStatus.WITHDRAWN,
+               m.whdwlDt = :now,
+               m.pinHash = null,
+               m.pinFailCnt = 0,
+               m.pinLckDt = null,
+               m.lastMdfrId = :modifierId,
+               m.mdfcnDt = :now
+         where m.sn = :sn
+           and m.sttsCd = com.br.user.entity.MemberStatus.ACTIVE
+        """)
+    int withdrawActiveMember(
+        @Param("sn") Long sn,
+        @Param("modifierId") String modifierId,
+        @Param("now") Instant now
+    );
 }
