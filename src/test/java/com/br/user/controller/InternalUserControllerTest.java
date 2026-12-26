@@ -4,6 +4,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -11,6 +12,7 @@ import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.common.error.GlobalExceptionHandler;
 import com.br.common.web.ServiceTokenInterceptor;
+import com.br.user.dto.InternalTransferAccountResponse;
 import com.br.user.dto.InternalUserLookupResponse;
 import com.br.user.dto.InternalUserSummaryResponse;
 import com.br.user.entity.MemberStatus;
@@ -115,6 +117,32 @@ class InternalUserControllerTest {
                 .header(ServiceTokenInterceptor.HEADER, TOKEN))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void 정상_서비스_토큰으로_INT_USR_05_조회시_no_store_헤더와_계좌정보를_반환한다() throws Exception {
+        when(service.getTransferAccount(7L)).thenReturn(new InternalTransferAccountResponse(
+            "123456789012345678901234",
+            "088",
+            "홍길동"
+        ));
+
+        mockMvc.perform(get("/internal/users/{userId}/transfer-account", 7L)
+                .header(ServiceTokenInterceptor.HEADER, TOKEN))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.fintechUseNum").value("123456789012345678901234"))
+            .andExpect(jsonPath("$.bankCode").value("088"))
+            .andExpect(jsonPath("$.holderName").value("홍길동"));
+    }
+
+    @Test
+    void INT_USR_05_서비스_토큰_누락시_401로_차단한다() throws Exception {
+        mockMvc.perform(get("/internal/users/{userId}/transfer-account", 7L))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
 
         verifyNoInteractions(service);
     }

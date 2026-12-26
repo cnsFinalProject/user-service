@@ -2,6 +2,7 @@ package com.br.user;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -66,6 +67,10 @@ class InternalUserQueryIntegrationTest {
                 .header(ServiceTokenInterceptor.HEADER, "invalid-service-token"))
             .andExpect(status().isUnauthorized())
             .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+
+        mockMvc.perform(get("/internal/users/{userId}/transfer-account", 1L))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
     }
 
     @Test
@@ -119,6 +124,10 @@ class InternalUserQueryIntegrationTest {
             nonPrimaryAccountSn = nonPrimary.getSn();
 
             assertThat(internalUserQueryService.getUserSummary(memberSn).primaryAccountSet()).isFalse();
+            mockMvc.perform(get("/internal/users/{userId}/transfer-account", memberSn)
+                    .header(ServiceTokenInterceptor.HEADER, TEST_SERVICE_TOKEN))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
 
             // 대표 활성 계좌 등록 후 primaryAccountSet == true
             MemberBankAccount primary = memberBankAccountRepository.saveAndFlush(MemberBankAccount.builder()
@@ -163,6 +172,14 @@ class InternalUserQueryIntegrationTest {
                 .andExpect(jsonPath("$.userId").value(memberSn))
                 .andExpect(jsonPath("$.nameMasked").value("홍*동"))
                 .andExpect(jsonPath("$.phoneLast4").value("0099"));
+
+            mockMvc.perform(get("/internal/users/{userId}/transfer-account", memberSn)
+                    .header(ServiceTokenInterceptor.HEADER, TEST_SERVICE_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.fintechUseNum").value("123456789012345678901234"))
+                .andExpect(jsonPath("$.bankCode").value("088"))
+                .andExpect(jsonPath("$.holderName").value("홍길동"));
         } finally {
             if (primaryAccountSn != null) {
                 memberBankAccountRepository.deleteById(primaryAccountSn);
