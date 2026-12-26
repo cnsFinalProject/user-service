@@ -7,6 +7,13 @@ spring:
       connection-init-sql: SET time_zone = '+00:00'
   jpa:
     open-in-view: false
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            connect-timeout: 1000
+            read-timeout: 2000
   data:
     redis:
       # 배포는 ElastiCache Serverless for Valkey(TLS 기본 true), 로컬은 application-local.yaml에서 false
@@ -29,3 +36,6 @@ user:
   trade:
     # dev/prod 기본값은 false(503 안전 가드). 로컬에서는 application-local.yaml에서 true, 실연동 시험 시 USER_TRADE_MOCK=false로 전환
     mock: ${USER_TRADE_MOCK:false}
+  contract:
+    # dev/prod 기본값은 false(contract-service INT-CTR-01 실호출). 로컬 단독 기동 시에만 application-local.yaml에서 true
+    mock: ${USER_CONTRACT_MOCK:false}

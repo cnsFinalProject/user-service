@@ -25,6 +25,7 @@ import com.br.user.event.UserLoggedOutEventPublisher;
 import com.br.user.repository.LoginFailureRepository;
 import com.br.user.repository.MemberSessionRepository;
 import com.br.user.repository.MemberSessionRepository.SessionSnapshot;
+import com.br.user.repository.PasswordVerificationTokenRepository;
 import com.br.user.repository.VerificationTokenRepository;
 import com.br.user.repository.VerificationTokenRepository.VerificationTokenPayload;
 import com.br.user.service.AccountRecoveryPersistenceService.ActiveLocalAccount;
@@ -52,6 +53,8 @@ class AccountRecoveryServiceTest {
     @Mock
     private VerificationTokenRepository verificationTokenRepository;
     @Mock
+    private PasswordVerificationTokenRepository passwordVerificationTokenRepository;
+    @Mock
     private AccountRecoveryPersistenceService persistenceService;
     @Mock
     private MemberSessionRepository memberSessionRepository;
@@ -68,6 +71,7 @@ class AccountRecoveryServiceTest {
     void setUp() {
         service = new AccountRecoveryService(
             verificationTokenRepository,
+            passwordVerificationTokenRepository,
             persistenceService,
             memberSessionRepository,
             loginFailureRepository,

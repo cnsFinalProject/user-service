@@ -136,6 +136,15 @@ public class PiiCryptoService {
 
     /** AES-256-GCM 암호문([0x01][iv(12B)][ciphertext+tag])을 복호화한다. */
     public String decryptPhone(byte[] encrypted) {
+        return decryptUtf8(encrypted, "휴대폰 번호 복호화에 실패했습니다.");
+    }
+
+    /** AES-256-GCM 계좌번호 암호문을 복호화한다 (API-USR-19 마스킹 표시 전용). */
+    public String decryptAccountNumber(byte[] encrypted) {
+        return decryptUtf8(encrypted, "계좌번호 복호화에 실패했습니다.");
+    }
+
+    private String decryptUtf8(byte[] encrypted, String errorMessage) {
         if (encrypted == null || encrypted.length <= 1 + GCM_IV_BYTES) {
             throw new IllegalArgumentException("암호문 길이가 올바르지 않습니다.");
         }
@@ -153,7 +162,7 @@ public class PiiCryptoService {
             byte[] plainBytes = cipher.doFinal(encrypted, cipherOffset, cipherLength);
             return new String(plainBytes, StandardCharsets.UTF_8);
         } catch (Exception e) {
-            throw new IllegalStateException("휴대폰 번호 복호화에 실패했습니다.", e);
+            throw new IllegalStateException(errorMessage, e);
         }
     }
 

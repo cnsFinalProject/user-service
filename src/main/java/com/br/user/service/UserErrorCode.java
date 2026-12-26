@@ -33,7 +33,10 @@ public enum UserErrorCode implements ErrorCode {
     PIN_NOT_SET(HttpStatus.FORBIDDEN, "PIN이 아직 설정되지 않았어요."),
     PIN_LOCKED(HttpStatus.LOCKED, "PIN을 5번 틀려 잠겼어요. 본인인증 후 PIN을 다시 설정해 주세요."),
     PIN_MISMATCH(HttpStatus.UNPROCESSABLE_CONTENT, "PIN이 일치하지 않아요."),
-    PIN_APPROVAL_INVALID(HttpStatus.FORBIDDEN, "PIN 승인 토큰이 유효하지 않거나 만료되었어요.");
+    PIN_APPROVAL_INVALID(HttpStatus.FORBIDDEN, "PIN 승인 토큰이 유효하지 않거나 만료되었어요."),
+    CURRENT_PASSWORD_MISMATCH(HttpStatus.UNPROCESSABLE_CONTENT, "지금 비밀번호가 맞지 않아요."),
+    PIN_SAME_AS_BEFORE(HttpStatus.UNPROCESSABLE_CONTENT, "지금 사용 중인 PIN과 같은 번호는 쓸 수 없어요."),
+    WITHDRAWAL_BLOCKED(HttpStatus.CONFLICT, "끝나지 않은 약속이 있어 탈퇴할 수 없어요.");
 
     private final HttpStatus status;
     private final String message;

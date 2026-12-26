@@ -28,3 +28,6 @@ user:
     # 로컬 기본은 Mock, 로컬에서 trade-service 실연동 시험 시 USER_TRADE_MOCK=false로 전환
     mock: ${USER_TRADE_MOCK:true}
     mock-holder-name: ${USER_TRADE_MOCK_HOLDER_NAME:홍길동}
+  contract:
+    # 로컬 기본은 Mock, 로컬에서 contract-service 실연동 시험 시 USER_CONTRACT_MOCK=false로 전환
+    mock: ${USER_CONTRACT_MOCK:true}

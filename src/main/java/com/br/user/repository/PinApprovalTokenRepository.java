@@ -126,6 +126,61 @@ public class PinApprovalTokenRepository {
         List.class
     );
 
+    /**
+     * API-USR-23(PIN 변경) 사전 확인: 소비 없이 CHANGE_PIN · targetId='' · ACTIVE · 세대 일치 · 미만료 여부를 확인한다.
+     * KEYS: [1] pin-approval:{userId}:token:{tokenHash}, [2] pin-approval:{userId}:gen
+     * ARGV: [1] nowEpochMs
+     * 반환: 1 유효, 0 무효
+     */
+    static final DefaultRedisScript<Long> PREVIEW_CHANGE_PIN_SCRIPT = new DefaultRedisScript<>(
+        """
+        local tok = redis.call('hmget', KEYS[1], 'purpose', 'targetId', 'generation', 'status', 'expiresAtEpochMs')
+        if tok[4] ~= 'ACTIVE' then
+            return 0
+        end
+        if (tok[1] or '') ~= 'CHANGE_PIN' or (tok[2] or '') ~= '' then
+            return 0
+        end
+        local currentGen = redis.call('get', KEYS[2]) or '0'
+        if (tok[3] or '0') ~= currentGen then
+            return 0
+        end
+        if tonumber(ARGV[1]) >= tonumber(tok[5] or '0') then
+            return 0
+        end
+        return 1
+        """,
+        Long.class
+    );
+
+    /**
+     * API-USR-23(PIN 변경) 엄격한 1회 원자 소비: operationId 멱등성 우회 없이 ACTIVE 상태만 CONSUMED로 전환한다.
+     * KEYS: [1] pin-approval:{userId}:token:{tokenHash}, [2] pin-approval:{userId}:gen
+     * ARGV: [1] nowEpochMs
+     * 반환: 1 소비 성공, 0 무효(미소비)
+     */
+    static final DefaultRedisScript<Long> CONSUME_CHANGE_PIN_SCRIPT = new DefaultRedisScript<>(
+        """
+        local tok = redis.call('hmget', KEYS[1], 'purpose', 'targetId', 'generation', 'status', 'expiresAtEpochMs')
+        if tok[4] ~= 'ACTIVE' then
+            return 0
+        end
+        if (tok[1] or '') ~= 'CHANGE_PIN' or (tok[2] or '') ~= '' then
+            return 0
+        end
+        local currentGen = redis.call('get', KEYS[2]) or '0'
+        if (tok[3] or '0') ~= currentGen then
+            return 0
+        end
+        if tonumber(ARGV[1]) >= tonumber(tok[5] or '0') then
+            return 0
+        end
+        redis.call('hset', KEYS[1], 'status', 'CONSUMED')
+        return 1
+        """,
+        Long.class
+    );
+
     private final StringRedisTemplate stringRedisTemplate;
 
     /**
@@ -216,6 +271,38 @@ public class PinApprovalTokenRepository {
         boolean valid = "VALID".equals(String.valueOf(result.get(0)));
         String reason = result.size() > 1 && result.get(1) != null ? String.valueOf(result.get(1)) : "";
         return valid ? new ConsumeResult(true, null) : new ConsumeResult(false, reason.isBlank() ? "INVALID" : reason);
+    }
+
+    /**
+     * API-USR-23 PIN 변경 전, 입력 오류로 토큰이 소진되지 않도록 소비 없이 CHANGE_PIN 승인 토큰 유효성만 확인한다.
+     */
+    public boolean isChangePinTokenValid(long memberSn, String rawToken, Instant now) {
+        if (rawToken == null || rawToken.isBlank() || now == null) {
+            return false;
+        }
+        String tokenHash = sha256Hex(rawToken.strip());
+        Long valid = stringRedisTemplate.execute(
+            PREVIEW_CHANGE_PIN_SCRIPT,
+            List.of(tokenKey(memberSn, tokenHash), generationKey(memberSn)),
+            String.valueOf(now.toEpochMilli())
+        );
+        return Long.valueOf(1L).equals(valid);
+    }
+
+    /**
+     * API-USR-23 PIN 변경 전용 엄격한 1회 원자 소비 (operationId 멱등성 재사용 없음).
+     */
+    public boolean consumeChangePinToken(long memberSn, String rawToken, Instant now) {
+        if (rawToken == null || rawToken.isBlank() || now == null) {
+            return false;
+        }
+        String tokenHash = sha256Hex(rawToken.strip());
+        Long consumed = stringRedisTemplate.execute(
+            CONSUME_CHANGE_PIN_SCRIPT,
+            List.of(tokenKey(memberSn, tokenHash), generationKey(memberSn)),
+            String.valueOf(now.toEpochMilli())
+        );
+        return Long.valueOf(1L).equals(consumed);
     }
 
     /**

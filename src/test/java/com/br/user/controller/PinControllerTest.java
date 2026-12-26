@@ -2,7 +2,10 @@ package com.br.user.controller;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -16,6 +19,7 @@ import com.br.user.dto.CompleteSignupResponse;
 import com.br.user.dto.PinApprovalResponse;
 import com.br.user.dto.TokenPair;
 import com.br.user.service.PinApprovalService;
+import com.br.user.service.PinChangeService;
 import com.br.user.service.SignupCompleteService;
 import com.br.user.service.UserErrorCode;
 import java.time.Instant;
@@ -54,6 +58,9 @@ class PinControllerTest {
 
     @MockitoBean
     private PinApprovalService pinApprovalService;
+
+    @MockitoBean
+    private PinChangeService pinChangeService;
 
     @Test
     void 가입_완료_성공시_200_OK와_ACTIVE_상태_및_USER_토큰을_반환한다() throws Exception {
@@ -201,5 +208,51 @@ class PinControllerTest {
                     """))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+    }
+
+    @Test
+    void API_USR_23_PIN_변경_성공시_204_NO_CONTENT를_반환한다() throws Exception {
+        doNothing().when(pinChangeService).changePin(eq(10L), any());
+
+        mockMvc.perform(patch("/api/v1/me/pin")
+                .header("X-User-Id", "10")
+                .header("X-User-Role", "USER")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"approvalToken": "pat_change_pin", "pin": "369258", "pinConfirm": "369258"}
+                    """))
+            .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void API_USR_23_동일_PIN이면_422_PIN_SAME_AS_BEFORE를_반환한다() throws Exception {
+        doThrow(new BusinessException(UserErrorCode.PIN_SAME_AS_BEFORE))
+            .when(pinChangeService).changePin(eq(10L), any());
+
+        mockMvc.perform(patch("/api/v1/me/pin")
+                .header("X-User-Id", "10")
+                .header("X-User-Role", "USER")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"approvalToken": "pat_change_pin", "pin": "258147", "pinConfirm": "258147"}
+                    """))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.code").value("PIN_SAME_AS_BEFORE"));
+    }
+
+    @Test
+    void API_USR_23_승인_토큰이_유효하지_않으면_403_PIN_APPROVAL_INVALID를_반환한다() throws Exception {
+        doThrow(new BusinessException(UserErrorCode.PIN_APPROVAL_INVALID))
+            .when(pinChangeService).changePin(eq(10L), any());
+
+        mockMvc.perform(patch("/api/v1/me/pin")
+                .header("X-User-Id", "10")
+                .header("X-User-Role", "USER")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"approvalToken": "pat_invalid", "pin": "369258", "pinConfirm": "369258"}
+                    """))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("PIN_APPROVAL_INVALID"));
     }
 }

@@ -17,6 +17,8 @@ public interface MemberCredentialRepository extends JpaRepository<MemberCredenti
 
     Optional<MemberCredential> findByMbrSnAndCertTypeCd(Long mbrSn, CredentialType certTypeCd);
 
+    boolean existsByMbrSnAndCertTypeCd(Long mbrSn, CredentialType certTypeCd);
+
     void deleteByMbrSn(Long mbrSn);
 
     /**
