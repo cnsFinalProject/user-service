@@ -1,10 +1,13 @@
 package com.br.user.controller;
 
+import com.br.user.dto.InternalTransferAccountResponse;
 import com.br.user.dto.InternalUserLookupResponse;
 import com.br.user.dto.InternalUserSummaryResponse;
 import com.br.user.service.InternalUserQueryService;
 import io.swagger.v3.oas.annotations.Operation;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -33,5 +36,13 @@ public class InternalUserController {
     @GetMapping("/by-login-id/{loginId}")
     public InternalUserLookupResponse findUserByLoginId(@PathVariable String loginId) {
         return internalUserQueryService.findUserByLoginId(loginId);
+    }
+
+    @Operation(summary = "INT-USR-05 / F-TR-02·04 송금용 주계좌 조회")
+    @GetMapping("/{userId}/transfer-account")
+    public ResponseEntity<InternalTransferAccountResponse> getTransferAccount(@PathVariable long userId) {
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(internalUserQueryService.getTransferAccount(userId));
     }
 }

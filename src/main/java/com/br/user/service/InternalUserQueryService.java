@@ -2,10 +2,12 @@ package com.br.user.service;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
+import com.br.user.dto.InternalTransferAccountResponse;
 import com.br.user.dto.InternalUserLookupResponse;
 import com.br.user.dto.InternalUserSummaryResponse;
 import com.br.user.entity.CredentialType;
 import com.br.user.entity.Member;
+import com.br.user.entity.MemberBankAccount;
 import com.br.user.entity.MemberBankAccountStatus;
 import com.br.user.entity.MemberCredential;
 import com.br.user.entity.MemberStatus;
@@ -41,6 +43,12 @@ public class InternalUserQueryService {
 
     /** tb_mbr_crdnl_m.lgn_id 최대 길이. */
     private static final int MAX_LOGIN_ID_LENGTH = 50;
+
+    /** 오픈뱅킹 핀테크이용번호 형식 (24자리 영숫자). */
+    private static final String FINTECH_USE_NUM_REGEX = "^[A-Za-z0-9]{24}$";
+
+    /** 금융결제원 표준 은행코드 형식 (3자리 숫자). */
+    private static final String BANK_CODE_REGEX = "^[0-9]{3}$";
 
     private final MemberRepository memberRepository;
     private final MemberCredentialRepository memberCredentialRepository;
@@ -140,6 +148,53 @@ public class InternalUserQueryService {
             phoneLast4,
             effectiveStatus
         );
+    }
+
+    /**
+     * INT-USR-05 / F-TR-02·04 송금용 주계좌 조회.
+     *
+     * <p>ACTIVE 회원의 활성 대표계좌만 반환한다. 탈퇴·만료(7일 경과 PENDING 포함) 회원은 404,
+     * 가입 미완료(PENDING)·정지(SUSPENDED) 회원은 403으로 계좌 조회 없이 즉시 거절한다.
+     */
+    public InternalTransferAccountResponse getTransferAccount(long userId) {
+        if (userId <= 0) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_FAILED);
+        }
+
+        Member member = memberRepository.findById(userId)
+            .orElseThrow(() -> new BusinessException(CommonErrorCode.NOT_FOUND));
+
+        MemberStatus effectiveStatus = resolveEffectiveStatus(member);
+        if (effectiveStatus == MemberStatus.EXPIRED || effectiveStatus == MemberStatus.WITHDRAWN) {
+            throw new BusinessException(CommonErrorCode.NOT_FOUND);
+        }
+        if (effectiveStatus != MemberStatus.ACTIVE) {
+            throw new BusinessException(CommonErrorCode.FORBIDDEN);
+        }
+
+        MemberBankAccount primaryAccount = memberBankAccountRepository
+            .findByMbrSnAndRprsYnTrueAndSttsCd(member.getSn(), MemberBankAccountStatus.ACTIVE)
+            .orElseThrow(() -> new BusinessException(CommonErrorCode.NOT_FOUND));
+
+        String fintechUseNum = primaryAccount.getFntcUtztnNo();
+        if (fintechUseNum == null) {
+            throw new BusinessException(CommonErrorCode.INVALID_STATE);
+        }
+        if (!fintechUseNum.matches(FINTECH_USE_NUM_REGEX)) {
+            throw new IllegalStateException("저장된 핀테크이용번호 형식이 올바르지 않습니다.");
+        }
+
+        String bankCode = primaryAccount.getBankCd();
+        if (bankCode == null || !bankCode.matches(BANK_CODE_REGEX)) {
+            throw new IllegalStateException("저장된 은행코드 형식이 올바르지 않습니다.");
+        }
+
+        String holderName = primaryAccount.getDpstrNm();
+        if (holderName == null || holderName.isBlank()) {
+            throw new IllegalStateException("저장된 예금주 실명이 비어 있습니다.");
+        }
+
+        return new InternalTransferAccountResponse(fintechUseNum, bankCode, holderName);
     }
 
     private MemberStatus resolveEffectiveStatus(Member member) {

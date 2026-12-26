@@ -7,10 +7,12 @@ import static org.mockito.Mockito.when;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
+import com.br.user.dto.InternalTransferAccountResponse;
 import com.br.user.dto.InternalUserLookupResponse;
 import com.br.user.dto.InternalUserSummaryResponse;
 import com.br.user.entity.CredentialType;
 import com.br.user.entity.Member;
+import com.br.user.entity.MemberBankAccount;
 import com.br.user.entity.MemberBankAccountStatus;
 import com.br.user.entity.MemberCredential;
 import com.br.user.entity.MemberStatus;
@@ -257,6 +259,98 @@ class InternalUserQueryServiceTest {
             .isInstanceOf(BusinessException.class)
             .extracting("errorCode")
             .isEqualTo(CommonErrorCode.VALIDATION_FAILED);
+    }
+
+    // ==================== INT-USR-05 ====================
+
+    @Test
+    void ACTIVE_회원의_송금용_주계좌_조회시_핀테크이용번호_은행코드_예금주를_반환하고_toString은_가린다() {
+        Member active = createMember(30L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.ACTIVE, "$2a$pin", NOW.minus(Duration.ofDays(5)));
+        MemberBankAccount account = createBankAccount(30L, "123456789012345678901234", "088", "홍길동");
+        when(memberRepository.findById(30L)).thenReturn(Optional.of(active));
+        when(memberBankAccountRepository.findByMbrSnAndRprsYnTrueAndSttsCd(30L, MemberBankAccountStatus.ACTIVE))
+            .thenReturn(Optional.of(account));
+
+        InternalTransferAccountResponse response = service.getTransferAccount(30L);
+
+        assertThat(response.fintechUseNum()).isEqualTo("123456789012345678901234");
+        assertThat(response.bankCode()).isEqualTo("088");
+        assertThat(response.holderName()).isEqualTo("홍길동");
+        assertThat(response.toString()).doesNotContain("123456789012345678901234", "088", "홍길동");
+        verifyNoInteractions(piiCryptoService, memberCredentialRepository);
+    }
+
+    @Test
+    void 송금용_주계좌_조회에서_PENDING_정지는_403_탈퇴_만료는_404로_계좌조회_없이_거절한다() {
+        Member pending = createMember(31L, "김대기", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.PENDING, null, NOW.minus(Duration.ofDays(2)));
+        Member suspended = createMember(32L, "김정지", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.SUSPENDED, "$2a$pin", NOW.minus(Duration.ofDays(10)));
+        Member expiredPending = createMember(33L, "김만료", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.PENDING, null, NOW.minus(Duration.ofDays(7)));
+        Member withdrawn = createMember(34L, "김탈퇴", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.WITHDRAWN, null, NOW.minus(Duration.ofDays(20)));
+        when(memberRepository.findById(31L)).thenReturn(Optional.of(pending));
+        when(memberRepository.findById(32L)).thenReturn(Optional.of(suspended));
+        when(memberRepository.findById(33L)).thenReturn(Optional.of(expiredPending));
+        when(memberRepository.findById(34L)).thenReturn(Optional.of(withdrawn));
+
+        assertThatThrownBy(() -> service.getTransferAccount(31L))
+            .isInstanceOf(BusinessException.class).extracting("errorCode").isEqualTo(CommonErrorCode.FORBIDDEN);
+        assertThatThrownBy(() -> service.getTransferAccount(32L))
+            .isInstanceOf(BusinessException.class).extracting("errorCode").isEqualTo(CommonErrorCode.FORBIDDEN);
+        assertThatThrownBy(() -> service.getTransferAccount(33L))
+            .isInstanceOf(BusinessException.class).extracting("errorCode").isEqualTo(CommonErrorCode.NOT_FOUND);
+        assertThatThrownBy(() -> service.getTransferAccount(34L))
+            .isInstanceOf(BusinessException.class).extracting("errorCode").isEqualTo(CommonErrorCode.NOT_FOUND);
+
+        verifyNoInteractions(memberBankAccountRepository, piiCryptoService);
+    }
+
+    @Test
+    void 송금용_주계좌_미존재는_404_핀테크번호_미발급은_409_형식오류는_500을_던진다() {
+        Member active = createMember(35L, "홍길동", LocalDate.of(1995, 5, 10), ENC_PHONE, MemberStatus.ACTIVE, "$2a$pin", NOW.minus(Duration.ofDays(5)));
+        when(memberRepository.findById(35L)).thenReturn(Optional.of(active));
+
+        // 1) 활성 대표계좌 미존재 → 404
+        when(memberBankAccountRepository.findByMbrSnAndRprsYnTrueAndSttsCd(35L, MemberBankAccountStatus.ACTIVE))
+            .thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.getTransferAccount(35L))
+            .isInstanceOf(BusinessException.class).extracting("errorCode").isEqualTo(CommonErrorCode.NOT_FOUND);
+
+        // 2) 핀테크이용번호 null(미발급) → 409 INVALID_STATE
+        when(memberBankAccountRepository.findByMbrSnAndRprsYnTrueAndSttsCd(35L, MemberBankAccountStatus.ACTIVE))
+            .thenReturn(Optional.of(createBankAccount(35L, null, "088", "홍길동")));
+        assertThatThrownBy(() -> service.getTransferAccount(35L))
+            .isInstanceOf(BusinessException.class).extracting("errorCode").isEqualTo(CommonErrorCode.INVALID_STATE);
+
+        // 3) 핀테크이용번호 길이/형식 오류 → 500
+        when(memberBankAccountRepository.findByMbrSnAndRprsYnTrueAndSttsCd(35L, MemberBankAccountStatus.ACTIVE))
+            .thenReturn(Optional.of(createBankAccount(35L, "short-fintech", "088", "홍길동")));
+        assertThatThrownBy(() -> service.getTransferAccount(35L))
+            .isInstanceOf(IllegalStateException.class);
+
+        // 4) 은행코드·예금주 비정상 → 500
+        when(memberBankAccountRepository.findByMbrSnAndRprsYnTrueAndSttsCd(35L, MemberBankAccountStatus.ACTIVE))
+            .thenReturn(Optional.of(createBankAccount(35L, "123456789012345678901234", "AB", "홍길동")));
+        assertThatThrownBy(() -> service.getTransferAccount(35L))
+            .isInstanceOf(IllegalStateException.class);
+
+        when(memberBankAccountRepository.findByMbrSnAndRprsYnTrueAndSttsCd(35L, MemberBankAccountStatus.ACTIVE))
+            .thenReturn(Optional.of(createBankAccount(35L, "123456789012345678901234", "088", "  ")));
+        assertThatThrownBy(() -> service.getTransferAccount(35L))
+            .isInstanceOf(IllegalStateException.class);
+    }
+
+    private MemberBankAccount createBankAccount(Long memberSn, String fintechUseNum, String bankCode, String holderName) {
+        return MemberBankAccount.builder()
+            .mbrSn(memberSn)
+            .bankCd(bankCode)
+            .bacntNoEnc(new byte[] {1, 2, 3})
+            .bacntNoHash("h".repeat(64))
+            .dpstrNm(holderName)
+            .idntyDt(NOW)
+            .fntcUtztnNo(fintechUseNum)
+            .rprsYn(true)
+            .sttsCd(MemberBankAccountStatus.ACTIVE)
+            .crtDt(NOW)
+            .build();
     }
 
     private Member createMember(
