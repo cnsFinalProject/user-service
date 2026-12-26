@@ -6,10 +6,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+
+import org.mockito.InOrder;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
@@ -400,6 +403,18 @@ class MeAndAccountManagementServiceTest {
             .isInstanceOf(BusinessException.class)
             .extracting(e -> ((BusinessException) e).getErrorCode())
             .isEqualTo(CommonErrorCode.INVALID_STATE);
+
+        InOrder order = inOrder(
+            passwordVerificationTokenRepository,
+            memberRepository,
+            memberCredentialRepository
+        );
+        order.verify(passwordVerificationTokenRepository).currentGeneration(10L);
+        order.verify(memberRepository).findById(10L);
+        order.verify(memberCredentialRepository).findByMbrSnAndCertTypeCd(10L, CredentialType.LOCAL);
+        order.verify(passwordVerificationTokenRepository).issueIfGenerationMatches(
+            10L, PasswordVerificationPurpose.CHANGE_PASSWORD, "1", NOW, Duration.ofMinutes(5)
+        );
     }
 
     private static Member buildMember(Long sn, MemberStatus status, Instant crtDt) {

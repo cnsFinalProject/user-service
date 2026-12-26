@@ -27,17 +27,17 @@ public class FeignContractClient implements ContractClient {
         try {
             response = feignClient.findActiveContracts(userId);
         } catch (BusinessException e) {
-            // InternalApiErrorDecoder가 5xx를 UPSTREAM_UNAVAILABLE로 변환한 경우 포함
-            log.warn("contract-service INT-CTR-01 호출 실패(BusinessException): userId={}, code={}",
-                userId, e.getErrorCode(), e);
+            // InternalApiErrorDecoder가 5xx를 UPSTREAM_UNAVAILABLE로 변환한 경우 포함 (응답 본문 노출 방지를 위해 메타데이터만 로깅)
+            log.warn("contract-service INT-CTR-01 호출 실패(BusinessException): userId={}, code={}, exception={}",
+                userId, e.getErrorCode(), e.getClass().getSimpleName());
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         } catch (FeignException e) {
-            log.warn("contract-service INT-CTR-01 호출 실패(FeignException): userId={}, status={}",
-                userId, e.status(), e);
+            log.warn("contract-service INT-CTR-01 호출 실패(FeignException): userId={}, status={}, exception={}",
+                userId, e.status(), e.getClass().getSimpleName());
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         } catch (RuntimeException e) {
-            log.warn("contract-service INT-CTR-01 호출 중 통신 오류 발생: userId={}, 예외={}",
-                userId, e.getClass().getSimpleName(), e);
+            log.warn("contract-service INT-CTR-01 호출 중 통신 오류 발생: userId={}, exception={}",
+                userId, e.getClass().getSimpleName());
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
 
