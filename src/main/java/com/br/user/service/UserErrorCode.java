@@ -36,7 +36,8 @@ public enum UserErrorCode implements ErrorCode {
     PIN_APPROVAL_INVALID(HttpStatus.FORBIDDEN, "PIN 승인 토큰이 유효하지 않거나 만료되었어요."),
     CURRENT_PASSWORD_MISMATCH(HttpStatus.UNPROCESSABLE_CONTENT, "지금 비밀번호가 맞지 않아요."),
     PIN_SAME_AS_BEFORE(HttpStatus.UNPROCESSABLE_CONTENT, "지금 사용 중인 PIN과 같은 번호는 쓸 수 없어요."),
-    WITHDRAWAL_BLOCKED(HttpStatus.CONFLICT, "끝나지 않은 약속이 있어 탈퇴할 수 없어요.");
+    WITHDRAWAL_BLOCKED(HttpStatus.CONFLICT, "끝나지 않은 약속이 있어 탈퇴할 수 없어요."),
+    MEMBER_NOT_FOUND(HttpStatus.NOT_FOUND, "회원을 찾을 수 없어요.");
 
     private final HttpStatus status;
     private final String message;
