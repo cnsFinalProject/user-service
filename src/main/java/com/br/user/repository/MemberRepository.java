@@ -1,8 +1,10 @@
 package com.br.user.repository;
 
 import com.br.user.entity.Member;
+import com.br.user.entity.MemberStatus;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -15,6 +17,11 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
     Optional<Member> findByCiHash(String ciHash);
 
     Optional<Member> findByTelnoHash(String telnoHash);
+
+    /**
+     * INT-USR-07 관리자 가입 회원 수 집계 (ACTIVE · SUSPENDED 대상).
+     */
+    long countBySttsCdIn(Collection<MemberStatus> statuses);
 
     /**
      * 7일 기한이 지난 PENDING 회원을 조건부로 EXPIRED로 전환하고 CI·휴대폰 해시 점유를 해제한다.
