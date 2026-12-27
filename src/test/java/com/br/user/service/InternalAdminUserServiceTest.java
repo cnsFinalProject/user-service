@@ -188,6 +188,40 @@ class InternalAdminUserServiceTest {
         assertThat(res.members()).isEqualTo(128L);
     }
 
+    @Test
+    void DB_콜레이션이_악센트를_무시해도_소문자_정규화_정확일치가_아니면_검색에서_제외한다() {
+        MemberCredential local = MemberCredential.builder()
+            .mbrSn(15L).certTypeCd(CredentialType.LOCAL).lgnId("baro2026").pswdHash("$2a$pw").build();
+
+        when(memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, "báro2026"))
+            .thenReturn(Optional.of(local));
+
+        AdminUserSearchResponse res = service.searchUsers("báro2026");
+
+        assertThat(res.items()).isEmpty();
+    }
+
+    @Test
+    void 상세_조회_PIN_잠금_경계값은_실패횟수_4회는_미잠금_5회는_잠금으로_판정한다() {
+        Member fourFails = buildMember(30L, MemberStatus.ACTIVE, NOW.minus(Duration.ofDays(1)));
+        ReflectionTestUtils.setField(fourFails, "pinFailCnt", 4);
+        Member fiveFails = buildMember(31L, MemberStatus.ACTIVE, NOW.minus(Duration.ofDays(1)));
+        ReflectionTestUtils.setField(fiveFails, "pinFailCnt", 5);
+
+        when(memberRepository.findById(30L)).thenReturn(Optional.of(fourFails));
+        when(memberRepository.findById(31L)).thenReturn(Optional.of(fiveFails));
+        when(memberCredentialRepository.findByMbrSnAndCertTypeCd(30L, CredentialType.LOCAL)).thenReturn(Optional.empty());
+        when(memberCredentialRepository.findByMbrSnAndCertTypeCd(31L, CredentialType.LOCAL)).thenReturn(Optional.empty());
+        when(piiCryptoService.decryptPhone(any())).thenReturn("01012345678");
+        when(memberBankAccountRepository.existsByMbrSnAndRprsYnTrueAndSttsCd(30L, MemberBankAccountStatus.ACTIVE))
+            .thenReturn(false);
+        when(memberBankAccountRepository.existsByMbrSnAndRprsYnTrueAndSttsCd(31L, MemberBankAccountStatus.ACTIVE))
+            .thenReturn(false);
+
+        assertThat(service.getUserDetail(30L).member().pinLocked()).isFalse();
+        assertThat(service.getUserDetail(31L).member().pinLocked()).isTrue();
+    }
+
     private static Member buildMember(Long sn, MemberStatus status, Instant crtDt) {
         Member member = Member.builder()
             .rlnm("홍길동")

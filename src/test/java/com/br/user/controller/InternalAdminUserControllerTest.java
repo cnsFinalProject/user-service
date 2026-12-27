@@ -73,6 +73,24 @@ class InternalAdminUserControllerTest {
                 .param("userId", "abc"))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+
+        mockMvc.perform(get("/internal/admin/users")
+                .header(ServiceTokenInterceptor.HEADER, TEST_SERVICE_TOKEN)
+                .param("userId", "-1"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+
+        mockMvc.perform(get("/internal/admin/users")
+                .header(ServiceTokenInterceptor.HEADER, TEST_SERVICE_TOKEN)
+                .param("userId", ""))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+
+        mockMvc.perform(get("/internal/admin/users")
+                .header(ServiceTokenInterceptor.HEADER, TEST_SERVICE_TOKEN)
+                .param("userId", "9223372036854775808"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
     }
 
     @Test

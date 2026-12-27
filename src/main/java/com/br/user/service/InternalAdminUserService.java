@@ -104,6 +104,8 @@ public class InternalAdminUserService {
         }
         String normalizedLoginId = query.toLowerCase(Locale.ROOT);
         return memberCredentialRepository.findByCertTypeCdAndLgnId(CredentialType.LOCAL, normalizedLoginId)
+            .filter(cred -> cred.getLgnId() != null
+                && cred.getLgnId().toLowerCase(Locale.ROOT).equals(normalizedLoginId))
             .flatMap(cred -> memberRepository.findById(cred.getMbrSn()));
     }
 
