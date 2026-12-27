@@ -1,0 +1,3 @@
+br:
+  outbox:
+    relay-delay-ms: 86400000

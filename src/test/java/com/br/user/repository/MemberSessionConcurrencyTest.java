@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
-import com.br.user.event.NoOpUserLoggedOutEventPublisher;
 import com.br.user.service.LogoutService;
 import java.time.Clock;
 import java.time.Duration;
@@ -180,7 +179,7 @@ class MemberSessionConcurrencyTest {
         )).isTrue();
         LogoutService logoutService = new LogoutService(
             repository,
-            new NoOpUserLoggedOutEventPublisher(),
+            (memberSn, sessionId, deviceId, occurredAt) -> {},
             Clock.fixed(now, ZoneOffset.UTC)
         );
         CountDownLatch lockAcquired = new CountDownLatch(1);
