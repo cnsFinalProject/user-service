@@ -4,6 +4,7 @@ import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.user.dto.InternalTransferAccountResponse;
 import com.br.user.dto.InternalUserLookupResponse;
+import com.br.user.dto.InternalUserPhoneResponse;
 import com.br.user.dto.InternalUserSummaryResponse;
 import com.br.user.entity.CredentialType;
 import com.br.user.entity.Member;
@@ -22,14 +23,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 내부 서비스 간 회원 조회(INT-USR-01 · INT-USR-02) 읽기 전용 서비스 (WBS 3.2.6.1).
+ * 내부 서비스 간 회원 조회 읽기 전용 서비스.
  *
  * <p>보안·정합성 원칙:
  * <ul>
  *   <li>회원 조회 → 실효 상태 판정(7일 경과 PENDING → EXPIRED) → 개인정보 제공 가능 여부 확인 →
  *       필요 시에만 복호화 → DTO 생성 순서를 따른다.</li>
- *   <li>탈퇴(WITHDRAWN)·만료(EXPIRED) 회원은 DB 잔존 여부와 무관하게 개인정보 복호화를 생략하고
- *       null(및 불리언 false)로 응답해 만료·탈퇴 개인정보 노출을 차단한다.</li>
+ *   <li>탈퇴(WITHDRAWN)·만료(EXPIRED) 회원의 개인정보는 복호화하지 않는다.</li>
  *   <li>실명·휴대폰·아이디 원문은 로그에 남기지 않는다.</li>
  * </ul>
  */
@@ -195,6 +195,27 @@ public class InternalUserQueryService {
         }
 
         return new InternalTransferAccountResponse(fintechUseNum, bankCode, holderName);
+    }
+
+    /** INT-USR-08 카카오톡 발송 대상에는 유효한 가입 대기 회원과 정지 회원도 포함한다. */
+    public InternalUserPhoneResponse getUserPhone(long userId) {
+        if (userId <= 0) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_FAILED);
+        }
+
+        Member member = memberRepository.findById(userId)
+            .orElseThrow(() -> new BusinessException(UserErrorCode.MEMBER_NOT_FOUND));
+
+        MemberStatus effectiveStatus = resolveEffectiveStatus(member);
+        if (effectiveStatus == MemberStatus.WITHDRAWN || effectiveStatus == MemberStatus.EXPIRED) {
+            throw new BusinessException(UserErrorCode.MEMBER_NOT_FOUND);
+        }
+
+        String decryptedPhone = decryptPhoneIfPresent(member.getTelnoEnc());
+        if (decryptedPhone == null) {
+            throw new IllegalStateException("저장된 휴대폰 번호가 비어 있습니다.");
+        }
+        return new InternalUserPhoneResponse(decryptedPhone);
     }
 
     private MemberStatus resolveEffectiveStatus(Member member) {

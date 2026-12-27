@@ -71,6 +71,10 @@ class InternalUserQueryIntegrationTest {
         mockMvc.perform(get("/internal/users/{userId}/transfer-account", 1L))
             .andExpect(status().isUnauthorized())
             .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+
+        mockMvc.perform(get("/internal/users/{userId}/phone", 1L))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
     }
 
     @Test
@@ -180,6 +184,12 @@ class InternalUserQueryIntegrationTest {
                 .andExpect(jsonPath("$.fintechUseNum").value("123456789012345678901234"))
                 .andExpect(jsonPath("$.bankCode").value("088"))
                 .andExpect(jsonPath("$.holderName").value("홍길동"));
+
+            mockMvc.perform(get("/internal/users/{userId}/phone", memberSn)
+                    .header(ServiceTokenInterceptor.HEADER, TEST_SERVICE_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.phone").value(phone));
         } finally {
             if (primaryAccountSn != null) {
                 memberBankAccountRepository.deleteById(primaryAccountSn);
@@ -192,6 +202,60 @@ class InternalUserQueryIntegrationTest {
             }
             if (memberSn != null) {
                 memberRepository.deleteById(memberSn);
+            }
+        }
+    }
+
+    @Test
+    void INT_USR_08_탈퇴_및_7일_경과_가입대기_회원은_404_MEMBER_NOT_FOUND를_반환한다() throws Exception {
+        Instant expiredAt = Instant.now().minusSeconds(7L * 24 * 3600 + 60);
+        String withdrawnPhone = "01055556666";
+        String expiredPendingPhone = "01055557777";
+
+        Long withdrawnSn = null;
+        Long expiredPendingSn = null;
+        try {
+            Member withdrawnEntity = Member.builder()
+                .rlnm("김탈퇴")
+                .brdt(LocalDate.of(1992, 1, 1))
+                .telnoEnc(piiCryptoService.encryptPhone(withdrawnPhone))
+                .telnoHash(piiCryptoService.hashPhone(withdrawnPhone))
+                .ciHash("w".repeat(64))
+                .sttsCd(MemberStatus.WITHDRAWN)
+                .crtDt(expiredAt)
+                .mdfcnDt(expiredAt)
+                .build();
+            ReflectionTestUtils.setField(withdrawnEntity, "whdwlDt", expiredAt);
+            Member withdrawn = memberRepository.saveAndFlush(withdrawnEntity);
+            withdrawnSn = withdrawn.getSn();
+
+            Member expiredPending = memberRepository.saveAndFlush(Member.builder()
+                .rlnm("김만료")
+                .brdt(LocalDate.of(1993, 2, 2))
+                .telnoEnc(piiCryptoService.encryptPhone(expiredPendingPhone))
+                .telnoHash(piiCryptoService.hashPhone(expiredPendingPhone))
+                .ciHash("e".repeat(64))
+                .sttsCd(MemberStatus.PENDING)
+                .crtDt(expiredAt)
+                .mdfcnDt(expiredAt)
+                .build());
+            expiredPendingSn = expiredPending.getSn();
+
+            mockMvc.perform(get("/internal/users/{userId}/phone", withdrawnSn)
+                    .header(ServiceTokenInterceptor.HEADER, TEST_SERVICE_TOKEN))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("MEMBER_NOT_FOUND"));
+
+            mockMvc.perform(get("/internal/users/{userId}/phone", expiredPendingSn)
+                    .header(ServiceTokenInterceptor.HEADER, TEST_SERVICE_TOKEN))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("MEMBER_NOT_FOUND"));
+        } finally {
+            if (expiredPendingSn != null) {
+                memberRepository.deleteById(expiredPendingSn);
+            }
+            if (withdrawnSn != null) {
+                memberRepository.deleteById(withdrawnSn);
             }
         }
     }

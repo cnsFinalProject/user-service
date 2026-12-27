@@ -9,6 +9,7 @@ import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.user.dto.InternalTransferAccountResponse;
 import com.br.user.dto.InternalUserLookupResponse;
+import com.br.user.dto.InternalUserPhoneResponse;
 import com.br.user.dto.InternalUserSummaryResponse;
 import com.br.user.entity.CredentialType;
 import com.br.user.entity.Member;
@@ -29,12 +30,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
-@DisplayName("INT-USR-01·02 내부 회원 조회 서비스 단위 테스트")
+@DisplayName("내부 회원 조회 서비스 단위 테스트")
 class InternalUserQueryServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-12-24T06:00:00Z");
@@ -336,6 +340,86 @@ class InternalUserQueryServiceTest {
             .thenReturn(Optional.of(createBankAccount(35L, "123456789012345678901234", "088", "  ")));
         assertThatThrownBy(() -> service.getTransferAccount(35L))
             .isInstanceOf(IllegalStateException.class);
+    }
+
+    // ==================== INT-USR-08 ====================
+
+    @ParameterizedTest
+    @EnumSource(value = MemberStatus.class, names = {"ACTIVE", "PENDING", "SUSPENDED"})
+    void 활성_만료직전_가입대기_정지_회원은_번호를_반환하고_문자열에서는_가린다(MemberStatus status) {
+        givenPhoneMember(status, ENC_PHONE, NOW.minus(Duration.ofDays(7)).plusMillis(1));
+        when(piiCryptoService.decryptPhone(ENC_PHONE)).thenReturn("01012345678");
+
+        InternalUserPhoneResponse response = service.getUserPhone(7L);
+
+        assertThat(response.phone()).isEqualTo("01012345678");
+        assertThat(response.toString()).isEqualTo("InternalUserPhoneResponse[***]");
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, -1})
+    void 휴대폰_조회시_회원번호가_양수가_아니면_조회_전에_거절한다(long userId) {
+        assertThatThrownBy(() -> service.getUserPhone(userId))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode").isEqualTo(CommonErrorCode.VALIDATION_FAILED);
+        verifyNoInteractions(memberRepository, piiCryptoService);
+    }
+
+    @Test
+    void 미존재_회원은_복호화_없이_MEMBER_NOT_FOUND로_거절한다() {
+        when(memberRepository.findById(7L)).thenReturn(Optional.empty());
+
+        assertPhoneMemberNotFound();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MemberStatus.class, names = {"WITHDRAWN", "EXPIRED", "PENDING"})
+    void 탈퇴_만료_정확히_7일된_가입대기_회원은_복호화_없이_거절한다(MemberStatus status) {
+        givenPhoneMember(status, ENC_PHONE, NOW.minus(Duration.ofDays(7)));
+
+        assertPhoneMemberNotFound();
+    }
+
+    @Test
+    void 휴대폰_암호문이_누락되면_서버_오류로_처리한다() {
+        givenPhoneMember(MemberStatus.ACTIVE, null, NOW);
+
+        assertThatThrownBy(() -> service.getUserPhone(7L))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage("저장된 휴대폰 번호가 비어 있습니다.");
+        verifyNoInteractions(piiCryptoService);
+    }
+
+    @Test
+    void 휴대폰_암호문이_손상되면_서버_오류로_처리한다() {
+        givenPhoneMember(MemberStatus.ACTIVE, ENC_PHONE, NOW);
+        when(piiCryptoService.decryptPhone(ENC_PHONE)).thenThrow(new IllegalArgumentException());
+
+        assertThatThrownBy(() -> service.getUserPhone(7L))
+            .isInstanceOf(IllegalStateException.class)
+            .hasCauseInstanceOf(IllegalArgumentException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"010123456", "010123456789", "0101234567a"})
+    void 복호화된_휴대폰_번호_형식이_잘못되면_서버_오류로_처리한다(String phone) {
+        givenPhoneMember(MemberStatus.ACTIVE, ENC_PHONE, NOW);
+        when(piiCryptoService.decryptPhone(ENC_PHONE)).thenReturn(phone);
+
+        assertThatThrownBy(() -> service.getUserPhone(7L))
+            .isInstanceOf(IllegalStateException.class);
+    }
+
+    private void givenPhoneMember(MemberStatus status, byte[] encryptedPhone, Instant createdAt) {
+        Member member = createMember(7L, "가상회원", LocalDate.of(1995, 5, 10), encryptedPhone, status, null, createdAt);
+        when(memberRepository.findById(7L)).thenReturn(Optional.of(member));
+    }
+
+    private void assertPhoneMemberNotFound() {
+        assertThatThrownBy(() -> service.getUserPhone(7L))
+            .isInstanceOf(BusinessException.class)
+            .extracting("errorCode").isEqualTo(UserErrorCode.MEMBER_NOT_FOUND);
+        verifyNoInteractions(piiCryptoService);
     }
 
     private MemberBankAccount createBankAccount(Long memberSn, String fintechUseNum, String bankCode, String holderName) {
