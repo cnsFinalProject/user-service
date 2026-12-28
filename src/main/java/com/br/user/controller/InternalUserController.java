@@ -2,6 +2,7 @@ package com.br.user.controller;
 
 import com.br.user.dto.InternalTransferAccountResponse;
 import com.br.user.dto.InternalUserLookupResponse;
+import com.br.user.dto.InternalUserPhoneResponse;
 import com.br.user.dto.InternalUserSummaryResponse;
 import com.br.user.service.InternalUserQueryService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -14,7 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 내부 서비스 간 회원 조회(INT-USR-01 · INT-USR-02) HTTP 진입점 (WBS 3.2.6.1).
+ * 내부 서비스 간 회원 조회 HTTP 진입점.
  *
  * <p>{@code /internal/**} 경로는 Gateway에서 외부 차단되며 {@code common-web}의
  * {@code ServiceTokenInterceptor}가 {@code X-Service-Token} 헤더를 검증한다.
@@ -44,5 +45,13 @@ public class InternalUserController {
         return ResponseEntity.ok()
             .cacheControl(CacheControl.noStore())
             .body(internalUserQueryService.getTransferAccount(userId));
+    }
+
+    @Operation(summary = "INT-USR-08 / F-NTF-08-3 카카오톡 발송용 휴대폰 번호 조회")
+    @GetMapping("/{userId}/phone")
+    public ResponseEntity<InternalUserPhoneResponse> getUserPhone(@PathVariable long userId) {
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(internalUserQueryService.getUserPhone(userId));
     }
 }

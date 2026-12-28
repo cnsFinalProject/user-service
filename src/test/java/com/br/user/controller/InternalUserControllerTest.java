@@ -14,9 +14,11 @@ import com.br.common.error.GlobalExceptionHandler;
 import com.br.common.web.ServiceTokenInterceptor;
 import com.br.user.dto.InternalTransferAccountResponse;
 import com.br.user.dto.InternalUserLookupResponse;
+import com.br.user.dto.InternalUserPhoneResponse;
 import com.br.user.dto.InternalUserSummaryResponse;
 import com.br.user.entity.MemberStatus;
 import com.br.user.service.InternalUserQueryService;
+import com.br.user.service.UserErrorCode;
 import java.time.LocalDate;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -25,7 +27,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-@DisplayName("INT-USR-01·02 내부 회원 조회 컨트롤러 및 서비스 토큰 검증")
+@DisplayName("내부 회원 조회 컨트롤러 및 서비스 토큰 검증")
 class InternalUserControllerTest {
 
     private static final String TOKEN = "test-service-token";
@@ -143,6 +145,56 @@ class InternalUserControllerTest {
         mockMvc.perform(get("/internal/users/{userId}/transfer-account", 7L))
             .andExpect(status().isUnauthorized())
             .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void 휴대폰_조회는_정상_토큰이면_번호와_캐시_금지_헤더를_반환한다() throws Exception {
+        when(service.getUserPhone(7L)).thenReturn(new InternalUserPhoneResponse("01012345678"));
+
+        mockMvc.perform(get("/internal/users/{userId}/phone", 7L)
+                .header(ServiceTokenInterceptor.HEADER, TOKEN))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.phone").value("01012345678"));
+    }
+
+    @Test
+    void 휴대폰_조회는_토큰이_없으면_401로_차단한다() throws Exception {
+        mockMvc.perform(get("/internal/users/7/phone"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void 휴대폰_조회는_토큰이_틀리면_401로_차단한다() throws Exception {
+        mockMvc.perform(get("/internal/users/7/phone")
+                .header(ServiceTokenInterceptor.HEADER, "wrong-token"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void 휴대폰_조회_대상이_없으면_404_MEMBER_NOT_FOUND를_반환한다() throws Exception {
+        when(service.getUserPhone(7L)).thenThrow(new BusinessException(UserErrorCode.MEMBER_NOT_FOUND));
+
+        mockMvc.perform(get("/internal/users/7/phone")
+                .header(ServiceTokenInterceptor.HEADER, TOKEN))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.code").value("MEMBER_NOT_FOUND"));
+    }
+
+    @Test
+    void 휴대폰_조회시_회원번호가_숫자가_아니면_400으로_거절한다() throws Exception {
+        mockMvc.perform(get("/internal/users/abc/phone")
+                .header(ServiceTokenInterceptor.HEADER, TOKEN))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
 
         verifyNoInteractions(service);
     }
