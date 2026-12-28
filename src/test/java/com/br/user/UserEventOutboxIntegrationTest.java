@@ -21,6 +21,7 @@ import com.br.user.entity.Member;
 import com.br.user.entity.MemberCredential;
 import com.br.user.entity.MemberStatus;
 import com.br.user.entity.TermsCode;
+import com.br.user.event.PinLockedEventPublisher;
 import com.br.user.event.UserEvents;
 import com.br.user.event.UserWithdrawnEventPublisher;
 import com.br.user.repository.MemberCredentialRepository;
@@ -69,7 +70,7 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest
 @AutoConfigureMockMvc
 @Testcontainers
-@DisplayName("WBS 3.2.7 회원 이벤트 Outbox (EVT-11~13) MariaDB·Valkey·OutboxRelay 통합 검증")
+@DisplayName("WBS 3.2.7 회원 이벤트 Outbox (EVT-11~14) MariaDB·Valkey·OutboxRelay 통합 검증")
 class UserEventOutboxIntegrationTest {
 
     @Container
@@ -113,6 +114,9 @@ class UserEventOutboxIntegrationTest {
 
     @Autowired
     private UserWithdrawnEventPublisher userWithdrawnEventPublisher;
+
+    @Autowired
+    private PinLockedEventPublisher pinLockedEventPublisher;
 
     @Autowired
     private TransactionTemplate transactionTemplate;
@@ -319,6 +323,77 @@ class UserEventOutboxIntegrationTest {
     @Test
     void EVT_13_발행기를_트랜잭션_밖에서_호출하면_예외가_발생하고_저장되지_않는다() {
         assertThatThrownBy(() -> userWithdrawnEventPublisher.publishUserWithdrawn(999L, Instant.now()))
+            .isInstanceOf(IllegalTransactionStateException.class);
+        assertThat(outboxEventRepository.count()).isZero();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void API_USR_09_PIN_5회_실패시_잠금과_EVT_14_아웃박스가_원자_커밋되고_재시도시_중복_발행되지_않는다() throws Exception {
+        Member member = saveActiveMember("outboxpinlock1", "01081005001", "ci-outbox-pinlock-1", "Pass1234!");
+
+        String wrongPinBody = """
+            {"pin": "999999", "purpose": "DISBURSE", "targetId": 55}
+            """;
+
+        for (int attempt = 1; attempt <= 4; attempt++) {
+            mockMvc.perform(post("/api/v1/me/pin/approvals")
+                    .header("X-User-Id", String.valueOf(member.getSn()))
+                    .header("X-User-Role", "USER")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(wrongPinBody))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.code").value("PIN_MISMATCH"));
+        }
+        assertThat(outboxEventRepository.count()).isZero();
+
+        String traceId = "trace-evt14-pinlock-001";
+        mockMvc.perform(post("/api/v1/me/pin/approvals")
+                .header("X-User-Id", String.valueOf(member.getSn()))
+                .header("X-User-Role", "USER")
+                .header("X-Trace-Id", traceId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(wrongPinBody))
+            .andExpect(status().isLocked())
+            .andExpect(jsonPath("$.code").value("PIN_LOCKED"));
+
+        Member locked = memberRepository.findById(member.getSn()).orElseThrow();
+        assertThat(locked.getPinFailCnt()).isEqualTo(5);
+        assertThat(locked.getPinLckDt()).isNotNull();
+
+        List<OutboxEvent> saved = outboxEventRepository.findAll();
+        assertThat(saved).hasSize(1);
+        OutboxEvent outbox = saved.getFirst();
+        assertThat(outbox.getEventType()).isEqualTo(UserEvents.PIN_LOCKED);
+        assertThat(outbox.getMessageKey()).isEqualTo(String.valueOf(member.getSn()));
+        assertThat(outbox.getTraceId()).isEqualTo(traceId);
+
+        JsonNode payload = jsonMapper.readTree(outbox.getPayload());
+        assertThat(payload.size()).isEqualTo(1);
+        assertThat(payload.get("userId").asLong()).isEqualTo(member.getSn());
+
+        // 6회차 재시도: 이미 잠긴 상태이므로 EVT-14가 중복 저장되지 않는다
+        mockMvc.perform(post("/api/v1/me/pin/approvals")
+                .header("X-User-Id", String.valueOf(member.getSn()))
+                .header("X-User-Role", "USER")
+                .header("X-Trace-Id", "trace-evt14-pinlock-retry")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(wrongPinBody))
+            .andExpect(status().isLocked())
+            .andExpect(jsonPath("$.code").value("PIN_LOCKED"));
+        assertThat(outboxEventRepository.count()).isEqualTo(1);
+
+        assertThat(outboxRelay.publishPending()).isEqualTo(1);
+        ArgumentCaptor<ProducerRecord<String, String>> captor = ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(kafkaTemplate).send(captor.capture());
+        assertThat(captor.getValue().topic()).isEqualTo("pin-locked");
+        assertThat(captor.getValue().key()).isEqualTo(String.valueOf(member.getSn()));
+        assertThat(headerValue(captor.getValue(), EventHeaders.TRACE_ID)).isEqualTo(traceId);
+    }
+
+    @Test
+    void EVT_14_발행기를_트랜잭션_밖에서_호출하면_예외가_발생하고_저장되지_않는다() {
+        assertThatThrownBy(() -> pinLockedEventPublisher.publishPinLocked(999L, Instant.now()))
             .isInstanceOf(IllegalTransactionStateException.class);
         assertThat(outboxEventRepository.count()).isZero();
     }

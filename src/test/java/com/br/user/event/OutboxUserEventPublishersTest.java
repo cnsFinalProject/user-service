@@ -22,6 +22,18 @@ class OutboxUserEventPublishersTest {
     private final OutboxUserLoggedOutEventPublisher logout = new OutboxUserLoggedOutEventPublisher(publisher);
     private final OutboxSessionReplacedEventPublisher replace = new OutboxSessionReplacedEventPublisher(publisher);
     private final OutboxUserWithdrawnEventPublisher withdraw = new OutboxUserWithdrawnEventPublisher(publisher);
+    private final OutboxPinLockedEventPublisher pinLocked = new OutboxPinLockedEventPublisher(publisher);
+
+    @Test
+    void PIN_잠금은_회원번호만_보내며_기존_트랜잭션이_필수다() throws NoSuchMethodException {
+        pinLocked.publishPinLocked(42L, Instant.EPOCH);
+        var event = new PinLockedEvent(42L);
+        verify(publisher).publish("pin-locked", "42", event);
+        assertThat(new JsonMapper().writeValueAsString(event)).isEqualTo("{\"userId\":42}");
+        Transactional tx = OutboxPinLockedEventPublisher.class
+            .getMethod("publishPinLocked", Long.class, Instant.class).getAnnotation(Transactional.class);
+        assertThat(tx.propagation()).isEqualTo(Propagation.MANDATORY);
+    }
 
     @Test
     void 로그아웃은_회원번호를_키로_기기와_세션만_함께_보낸다() {
@@ -79,6 +91,8 @@ class OutboxUserEventPublishersTest {
         assertThatIllegalArgumentException().isThrownBy(() ->
             replace.publishSessionReplaced(null, "old", "new", null, null, Instant.EPOCH));
         assertThatIllegalArgumentException().isThrownBy(() -> withdraw.publishUserWithdrawn(null, Instant.EPOCH));
+        assertThatIllegalArgumentException().isThrownBy(() -> pinLocked.publishPinLocked(null, Instant.EPOCH))
+            .withMessage("회원 일련번호가 필요합니다.");
         verifyNoInteractions(publisher);
     }
 }
