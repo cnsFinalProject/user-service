@@ -41,6 +41,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class SeedService implements ApplicationRunner {
 
     static final int PEOPLE = 8;
+    /** 회원 실명 칸(rlnm)의 길이. */
+    private static final int MAX_NAME = 50;
     private static final Duration PENDING_EXPIRATION = Duration.ofDays(7);
 
     private final MemberRepository memberRepository;
@@ -114,8 +116,9 @@ public class SeedService implements ApplicationRunner {
         }
         HashSet<String> names = new HashSet<>();
         for (int n = 1; n <= PEOPLE; n++) {
-            if (name(n).isEmpty() || !names.add(name(n))) {
-                problems.add(format("SEED_NAME_%02d 비어 있거나 겹침", n));
+            String name = name(n);
+            if (name.isEmpty() || name.codePointCount(0, name.length()) > MAX_NAME || !names.add(name)) {
+                problems.add(format("SEED_NAME_%02d 비어 있거나 겹치거나 %d자를 넘음", n, MAX_NAME));
             }
         }
         return problems;

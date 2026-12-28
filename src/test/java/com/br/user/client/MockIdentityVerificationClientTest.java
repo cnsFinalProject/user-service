@@ -3,6 +3,10 @@ package com.br.user.client;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
 
@@ -17,8 +21,19 @@ class MockIdentityVerificationClientTest {
         VerifiedIdentity other = client.verify("iv_" + "b".repeat(32));
 
         assertThat(one.name()).isEqualTo("홍길동");
-        assertThat(one.phoneNumber()).matches("010000[1-9]\\d{4}").isEqualTo(again.phoneNumber());
+        assertThat(one.phoneNumber()).matches("0100\\d{7}").isEqualTo(again.phoneNumber());
         assertThat(one.ci()).isEqualTo(again.ci()).isNotEqualTo(other.ci());
+    }
+
+    @Test
+    void 발급한_ID가_많아도_번호가_겹치지_않고_시드_번호도_나오지_않는다() {
+        Set<String> phones = new HashSet<>();
+        for (int i = 0; i < 1000; i++) {
+            String id = "iv_" + UUID.nameUUIDFromBytes(("signup" + i).getBytes(StandardCharsets.UTF_8)).toString().replace("-", "");
+            phones.add(client.verify(id).phoneNumber());
+        }
+
+        assertThat(phones).hasSize(1000).noneMatch(phone -> phone.startsWith("010000000"));
     }
 
     @Test

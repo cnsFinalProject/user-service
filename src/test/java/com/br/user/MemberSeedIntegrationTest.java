@@ -97,8 +97,16 @@ class MemberSeedIntegrationTest {
     void 설정이_비면_멈추지_않고_건너뛴다() {
         seedWith(settings().withProperty("SEED_NAME_08", "")).run(null);
         seedWith(settings().withProperty("PII_ENCRYPTION_KEY", "")).run(null);
+        seedWith(settings().withProperty("SEED_NAME_08", "가".repeat(51))).run(null);
 
         assertThat(members.count()).isZero();
+    }
+
+    @Test
+    void 이름은_50자까지_넣는다() {
+        seedWith(settings().withProperty("SEED_NAME_08", "가".repeat(50))).run(null);
+
+        assertThat(members.count()).isEqualTo(8);
     }
 
     private SeedService seedWith(MockEnvironment environment) {

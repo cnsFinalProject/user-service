@@ -43,8 +43,9 @@ public class MockIdentityVerificationClient implements IdentityVerificationClien
             return identity(id, "SEED-CI-" + no, environment.getProperty("SEED_NAME_" + no, "").strip(), "010000000" + no);
         }
         if (ISSUED_ID.matcher(id).matches()) {
-            // 실제로 쓰이는 번호가 나오지 않게 010-0001 ~ 010-0009 안에서만 만든다
-            String phone = String.format(Locale.ROOT, "010000%05d", 10_000 + Math.floorMod(id.hashCode(), 90_000));
+            // 실제로 쓰이는 번호가 나오지 않게 010-0으로 시작하고, 시드 번호(끝 01~08)는 피한다
+            // shortcut: 번호가 천만 개라 드물게 겹칠 수 있다(100명 가입에 약 0.05%). 겹치면 새 ID로 다시 가입한다
+            String phone = String.format(Locale.ROOT, "0100%07d", 100 + Math.floorMod(id.hashCode(), 9_999_900));
             return identity(id, "MOCK-CI-" + id, environment.getProperty("user.trade.mock-holder-name", "홍길동"), phone);
         }
         throw new IdentityVerificationRejectedException(Reason.NOT_FOUND, "본인인증 내역을 찾을 수 없습니다.");
