@@ -101,6 +101,20 @@ public class PiiCryptoService {
         return sha256Hex(normalized);
     }
 
+    public byte[] encryptMaskedAccountNumber(String maskedAccountNumber) {
+        if (maskedAccountNumber == null || maskedAccountNumber.isBlank()) {
+            throw new IllegalArgumentException("마스킹된 계좌번호가 비어 있습니다.");
+        }
+        return encryptUtf8(maskedAccountNumber.strip(), "마스킹된 계좌번호 암호화에 실패했습니다.");
+    }
+
+    public String hashFintechUseNum(String fintechUseNum) {
+        if (fintechUseNum == null || fintechUseNum.isBlank()) {
+            throw new IllegalArgumentException("핀테크이용번호가 비어 있습니다.");
+        }
+        return sha256Hex(fintechUseNum.strip());
+    }
+
     /** 정규화한 계좌번호를 AES-256-GCM으로 암호화(bacnt_no_enc)한다. */
     public byte[] encryptAccountNumber(String rawAccountNumber) {
         String normalized = normalizeAccountNumber(rawAccountNumber);

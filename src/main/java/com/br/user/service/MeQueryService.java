@@ -98,8 +98,10 @@ public class MeQueryService {
     }
 
     private AccountView toAccountView(MemberBankAccount account) {
-        String plainAccountNumber = piiCryptoService.decryptAccountNumber(account.getBacntNoEnc());
-        String maskedNumber = PersonalInfoMasker.maskAccountNumber(plainAccountNumber);
+        String storedNumber = piiCryptoService.decryptAccountNumber(account.getBacntNoEnc());
+        String maskedNumber = storedNumber.contains("*")
+            ? storedNumber
+            : PersonalInfoMasker.maskAccountNumber(storedNumber);
         return new AccountView(
             "acct_" + account.getSn(),
             account.getBankCd(),

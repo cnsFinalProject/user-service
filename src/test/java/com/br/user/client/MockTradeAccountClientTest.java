@@ -1,20 +1,16 @@
 package com.br.user.client;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.br.common.error.BusinessException;
-import com.br.common.error.CommonErrorCode;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-@DisplayName("TradeAccountClient Mock 및 미설정 가드 단위 테스트")
+@DisplayName("모의 계좌 조회 단위 테스트")
 class MockTradeAccountClientTest {
 
     private final MockTradeAccountClient mockClient = new MockTradeAccountClient("홍길동");
-    private final UnconfiguredTradeAccountClient unconfiguredClient = new UnconfiguredTradeAccountClient();
 
     @Test
     void Mock_클라이언트는_명세와_시드_기준에_맞춰_모의은행_A_계좌_1건을_반환한다() {
@@ -48,18 +44,5 @@ class MockTradeAccountClientTest {
 
         assertThat(member10List).hasSize(24).isEqualTo(member10Detail);
         assertThat(member11List).hasSize(24).isNotEqualTo(member10List);
-    }
-
-    @Test
-    void 미설정_가드_클라이언트는_후보_조회와_상세_조회_모두_503_UPSTREAM_UNAVAILABLE을_반환한다() {
-        assertThatThrownBy(() -> unconfiguredClient.listAccountCandidates(10L))
-            .isInstanceOf(BusinessException.class)
-            .extracting("errorCode")
-            .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE);
-
-        assertThatThrownBy(() -> unconfiguredClient.resolveAccountForPrimary(10L, "acct_ref_mock_901_001"))
-            .isInstanceOf(BusinessException.class)
-            .extracting("errorCode")
-            .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE);
     }
 }

@@ -6,8 +6,7 @@ import java.util.Optional;
 /**
  * trade-service 내부 계좌 조회(INT-TR-01) 클라이언트 추상화.
  * - {@code user.trade.mock=true}: {@link MockTradeAccountClient}가 모의 계좌 후보·상세를 반환한다.
- * - {@code user.trade.mock=false} (기본): trade-service 실연동(#48) 전까지
- *   {@link UnconfiguredTradeAccountClient}가 503 UPSTREAM_UNAVAILABLE을 반환한다.
+ * - {@code user.trade.mock=false} (기본): {@link HttpTradeAccountClient}가 trade-service를 조회한다.
  */
 public interface TradeAccountClient {
 
