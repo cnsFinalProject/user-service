@@ -216,7 +216,8 @@ class UserEventKafkaBrokerIntegrationTest {
             while (result.size() < expectedCount && Instant.now().isBefore(deadline)) {
                 ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(500));
                 for (ConsumerRecord<String, String> record : records) {
-                    result.put(record.topic(), record);
+                    ConsumerRecord<String, String> previous = result.putIfAbsent(record.topic(), record);
+                    assertThat(previous).as("토픽 %s 중복 수신 없음", record.topic()).isNull();
                 }
             }
         }

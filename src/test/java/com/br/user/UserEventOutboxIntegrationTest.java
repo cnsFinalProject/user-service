@@ -3,6 +3,7 @@ package com.br.user;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -30,12 +31,20 @@ import com.br.user.repository.MemberSessionRepository;
 import com.br.user.repository.TermsAgreementRepository;
 import com.br.user.service.MemberWithdrawalPersistenceService;
 import com.br.user.service.PiiCryptoService;
+import com.br.user.service.PinApprovalPersistenceService;
+import com.br.user.service.PinApprovalPersistenceService.OutcomeType;
+import com.br.user.service.PinApprovalPersistenceService.PinVerificationOutcome;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -53,6 +62,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -103,7 +113,7 @@ class UserEventOutboxIntegrationTest {
     @Autowired
     private MemberSessionRepository memberSessionRepository;
 
-    @Autowired
+    @MockitoSpyBean
     private OutboxEventRepository outboxEventRepository;
 
     @Autowired
@@ -111,6 +121,9 @@ class UserEventOutboxIntegrationTest {
 
     @Autowired
     private MemberWithdrawalPersistenceService withdrawalPersistenceService;
+
+    @Autowired
+    private PinApprovalPersistenceService pinApprovalPersistenceService;
 
     @Autowired
     private UserWithdrawnEventPublisher userWithdrawnEventPublisher;
@@ -138,8 +151,8 @@ class UserEventOutboxIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        reset(kafkaTemplate, contractClient, outboxEventRepository);
         outboxEventRepository.deleteAll();
-        reset(kafkaTemplate, contractClient);
         when(kafkaTemplate.send(any(ProducerRecord.class)))
             .thenReturn(CompletableFuture.completedFuture(null));
     }
@@ -396,6 +409,64 @@ class UserEventOutboxIntegrationTest {
         assertThatThrownBy(() -> pinLockedEventPublisher.publishPinLocked(999L, Instant.now()))
             .isInstanceOf(IllegalTransactionStateException.class);
         assertThat(outboxEventRepository.count()).isZero();
+    }
+
+    @Test
+    void EVT_14_아웃박스_저장_실패시_PIN_잠금도_함께_롤백된다() throws Exception {
+        Member member = saveActiveMember("outboxpinrollback1", "01081006001", "ci-outbox-pinrollback-1", "Pass1234!");
+        jdbcTemplate.update("UPDATE tb_mbr_m SET pin_fail_cnt = 4, pin_lck_dt = NULL WHERE sn = ?", member.getSn());
+
+        doThrow(new RuntimeException("Outbox 저장 장애"))
+            .when(outboxEventRepository).save(any(OutboxEvent.class));
+
+        try {
+            mockMvc.perform(post("/api/v1/me/pin/approvals")
+                    .header("X-User-Id", String.valueOf(member.getSn()))
+                    .header("X-User-Role", "USER")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"pin": "999999", "purpose": "DISBURSE", "targetId": 55}
+                        """))
+                .andExpect(status().isInternalServerError());
+        } finally {
+            reset(outboxEventRepository);
+        }
+
+        Member reloaded = memberRepository.findById(member.getSn()).orElseThrow();
+        assertThat(reloaded.getPinFailCnt()).isEqualTo(4);
+        assertThat(reloaded.getPinLckDt()).isNull();
+        assertThat(outboxEventRepository.count()).isZero();
+    }
+
+    @Test
+    void PIN_4회_실패_상태에서_동시_5회차_오입력_경합시_EVT_14가_정확히_1건만_저장된다() throws Exception {
+        Member member = saveActiveMember("outboxpinrace1", "01081007001", "ci-outbox-pinrace-1", "Pass1234!");
+        jdbcTemplate.update("UPDATE tb_mbr_m SET pin_fail_cnt = 4, pin_lck_dt = NULL WHERE sn = ?", member.getSn());
+        String pinHash = memberRepository.findById(member.getSn()).orElseThrow().getPinHash();
+
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        Instant now = Instant.now();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<PinVerificationOutcome> first = executor.submit(() -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return pinApprovalPersistenceService.recordVerificationOutcome(member.getSn(), pinHash, false, now);
+            });
+            Future<PinVerificationOutcome> second = executor.submit(() -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return pinApprovalPersistenceService.recordVerificationOutcome(member.getSn(), pinHash, false, now);
+            });
+
+            assertThat(first.get(10, TimeUnit.SECONDS).type()).isEqualTo(OutcomeType.LOCKED);
+            assertThat(second.get(10, TimeUnit.SECONDS).type()).isEqualTo(OutcomeType.LOCKED);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        Member locked = memberRepository.findById(member.getSn()).orElseThrow();
+        assertThat(locked.getPinFailCnt()).isEqualTo(5);
+        assertThat(locked.getPinLckDt()).isNotNull();
+        assertThat(outboxEventRepository.count()).isEqualTo(1);
     }
 
     private Member saveActiveMember(String loginId, String phone, String ci, String rawPassword) {
