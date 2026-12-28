@@ -18,7 +18,7 @@ import org.springframework.stereotype.Component;
  *   <li>{@code iv_<32자>}(가입 때 서버가 발급): 지어낸 새 사람. 이름은 Mock 계좌 예금주와 같다.</li>
  *   <li>그 밖의 ID: 포트원의 404처럼 거절한다.</li>
  * </ul>
- * shortcut: 서버 발급 ID만으로는 기존 회원을 알 수 없어 아이디 찾기 · 비밀번호 · PIN 재설정은 통과하지 않는다. 로컬에서 필요해지면 회원을 고르는 방법을 더한다.
+ * shortcut: 서버 발급 ID만으로는 기존 회원을 알 수 없어 앱에서는 아이디 찾기 · 비밀번호 · PIN 재설정이 통과하지 않는다. API에 시드 ID를 직접 보내면 시드 회원으로 통과한다. 로컬에서 필요해지면 회원을 고르는 방법을 더한다.
  */
 @Component
 @Profile({"local", "test"})
