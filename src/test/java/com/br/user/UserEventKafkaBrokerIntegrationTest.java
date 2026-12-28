@@ -6,6 +6,7 @@ import com.br.common.event.EventHeaders;
 import com.br.common.event.OutboxEvent;
 import com.br.common.event.OutboxEventRepository;
 import com.br.common.event.OutboxRelay;
+import com.br.user.event.PinLockedEventPublisher;
 import com.br.user.event.SessionReplacedEventPublisher;
 import com.br.user.event.UserEvents;
 import com.br.user.event.UserLoggedOutEventPublisher;
@@ -47,7 +48,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest
 @Testcontainers
-@DisplayName("WBS 3.2.7 실제 Kafka 브로커·MariaDB 기반 EVT-11~13 직렬화·전송·소비 통합 검증")
+@DisplayName("WBS 3.2.7 실제 Kafka 브로커·MariaDB 기반 EVT-11~14 직렬화·전송·소비 통합 검증")
 class UserEventKafkaBrokerIntegrationTest {
 
     @Container
@@ -70,6 +71,9 @@ class UserEventKafkaBrokerIntegrationTest {
     private UserWithdrawnEventPublisher userWithdrawnEventPublisher;
 
     @Autowired
+    private PinLockedEventPublisher pinLockedEventPublisher;
+
+    @Autowired
     private OutboxEventRepository outboxEventRepository;
 
     @Autowired
@@ -90,7 +94,7 @@ class UserEventKafkaBrokerIntegrationTest {
     }
 
     @Test
-    void 실제_Kafka_브로커로_EVT_11_12_13이_직렬화_전송_소비되고_Outbox가_PUBLISHED로_전이된다() throws Exception {
+    void 실제_Kafka_브로커로_EVT_11부터_14까지_전송_소비되고_Outbox가_PUBLISHED로_전이된다() throws Exception {
         long userId = 9001L;
         String traceId = "trace-kafka-broker-e2e-001";
         Instant now = Instant.now();
@@ -102,6 +106,9 @@ class UserEventKafkaBrokerIntegrationTest {
                 userId, "sid-old-1", "sid-new-1", "dev-old-1", "dev-new-1", now
             );
             transactionTemplate.executeWithoutResult(status ->
+                pinLockedEventPublisher.publishPinLocked(userId, now)
+            );
+            transactionTemplate.executeWithoutResult(status ->
                 userWithdrawnEventPublisher.publishUserWithdrawn(userId, now)
             );
         } finally {
@@ -109,7 +116,7 @@ class UserEventKafkaBrokerIntegrationTest {
         }
 
         List<OutboxEvent> saved = outboxEventRepository.findAll();
-        assertThat(saved).hasSize(3);
+        assertThat(saved).hasSize(4);
 
         Map<String, OutboxEvent> savedByType = new HashMap<>();
         for (OutboxEvent event : saved) {
@@ -117,7 +124,7 @@ class UserEventKafkaBrokerIntegrationTest {
         }
 
         int sent = outboxRelay.publishPending();
-        assertThat(sent).isEqualTo(3);
+        assertThat(sent).isEqualTo(4);
 
         // 1) MariaDB Outbox 상태 전이 검증
         for (OutboxEvent event : saved) {
@@ -131,16 +138,17 @@ class UserEventKafkaBrokerIntegrationTest {
             assertThat(publishedAt).isNotNull();
         }
 
-        // 2) 실제 Kafka 브로커에서 3개 토픽 소비 후 키·헤더·JSON 본문 검증
+        // 2) 실제 Kafka 브로커에서 4개 토픽 소비 후 키·헤더·JSON 본문 검증
         Map<String, ConsumerRecord<String, String>> consumed = consumeRecords(
-            List.of(UserEvents.USER_LOGGED_OUT, UserEvents.SESSION_REPLACED, UserEvents.USER_WITHDRAWN),
-            3,
+            List.of(UserEvents.USER_LOGGED_OUT, UserEvents.SESSION_REPLACED, UserEvents.USER_WITHDRAWN, UserEvents.PIN_LOCKED),
+            4,
             Duration.ofSeconds(15)
         );
         assertThat(consumed).containsOnlyKeys(
             UserEvents.USER_LOGGED_OUT,
             UserEvents.SESSION_REPLACED,
-            UserEvents.USER_WITHDRAWN
+            UserEvents.USER_WITHDRAWN,
+            UserEvents.PIN_LOCKED
         );
 
         // EVT-11 user-logged-out
@@ -178,6 +186,15 @@ class UserEventKafkaBrokerIntegrationTest {
         JsonNode withdrawnJson = jsonMapper.readTree(withdrawn.value());
         assertThat(withdrawnJson.size()).isEqualTo(1);
         assertThat(withdrawnJson.get("userId").asLong()).isEqualTo(userId);
+
+        // EVT-14 pin-locked
+        ConsumerRecord<String, String> locked = consumed.get(UserEvents.PIN_LOCKED);
+        assertThat(locked.key()).isEqualTo(String.valueOf(userId));
+        assertThat(headerValue(locked, EventHeaders.EVENT_ID)).isNotBlank()
+            .isEqualTo(savedByType.get(UserEvents.PIN_LOCKED).getEventId());
+        assertThat(headerValue(locked, EventHeaders.TRACE_ID)).isEqualTo(traceId);
+        assertThat(jsonMapper.readTree(locked.value()))
+            .isEqualTo(jsonMapper.readTree("{\"userId\":" + userId + "}"));
     }
 
     private Map<String, ConsumerRecord<String, String>> consumeRecords(
@@ -199,7 +216,8 @@ class UserEventKafkaBrokerIntegrationTest {
             while (result.size() < expectedCount && Instant.now().isBefore(deadline)) {
                 ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(500));
                 for (ConsumerRecord<String, String> record : records) {
-                    result.put(record.topic(), record);
+                    ConsumerRecord<String, String> previous = result.putIfAbsent(record.topic(), record);
+                    assertThat(previous).as("토픽 %s 중복 수신 없음", record.topic()).isNull();
                 }
             }
         }

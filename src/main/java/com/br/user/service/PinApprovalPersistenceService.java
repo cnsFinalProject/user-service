@@ -4,6 +4,7 @@ import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.user.entity.Member;
 import com.br.user.entity.MemberStatus;
+import com.br.user.event.PinLockedEventPublisher;
 import com.br.user.repository.MemberRepository;
 import java.time.Instant;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +29,7 @@ public class PinApprovalPersistenceService {
     public static final int MAX_PIN_FAILURES = 5;
 
     private final MemberRepository memberRepository;
+    private final PinLockedEventPublisher pinLockedEventPublisher;
 
     /**
      * PIN 검증 전 회원의 ACTIVE 상태·PIN 설정 여부·잠금 여부를 확인하고 현재 PIN 해시를 조회한다.
@@ -93,6 +95,7 @@ public class PinApprovalPersistenceService {
             return PinVerificationOutcome.pinChanged();
         }
         if (nextFailCnt >= MAX_PIN_FAILURES) {
+            pinLockedEventPublisher.publishPinLocked(memberSn, now);
             return PinVerificationOutcome.locked();
         }
         return PinVerificationOutcome.mismatch(MAX_PIN_FAILURES - nextFailCnt);
