@@ -101,14 +101,21 @@ public class SignupCompleteService {
             .resolveAccountForPrimary(memberSn, request.candidateId().strip())
             .orElseThrow(() -> new BusinessException(UserErrorCode.ACCOUNT_NOT_CANDIDATE));
 
-        if (!isSameHolderName(member.getRlnm(), resolvedAccount.holderName())) {
+        if (!AccountHolderMatcher.isSameHolderName(member.getRlnm(), resolvedAccount.holderName())) {
             throw new BusinessException(UserErrorCode.ACCOUNT_OWNER_MISMATCH);
         }
 
         // 3단계: DB 트랜잭션 밖에서 PIN BCrypt 해시 · 계좌 암호화/해시 · 신규 USER 토큰 사전 서명
         String pinHash = passwordEncoder.encode(request.pin());
-        byte[] accountNumberEnc = piiCryptoService.encryptAccountNumber(resolvedAccount.accountNumber());
-        String accountNumberHash = piiCryptoService.hashAccountNumber(resolvedAccount.accountNumber());
+        // INT-TR-01은 원문을 제공하지 않으므로 표시값이 같은 계좌도 핀테크이용번호로 구분한다.
+        String accountNumber = resolvedAccount.accountNumber();
+        boolean hasOriginal = accountNumber != null && !accountNumber.isBlank();
+        byte[] accountNumberEnc = hasOriginal
+            ? piiCryptoService.encryptAccountNumber(accountNumber)
+            : piiCryptoService.encryptMaskedAccountNumber(resolvedAccount.maskedNumber());
+        String accountNumberHash = hasOriginal
+            ? piiCryptoService.hashAccountNumber(accountNumber)
+            : piiCryptoService.hashFintechUseNum(resolvedAccount.fintechUseNum());
 
         Instant issueNow = Instant.now(clock);
         String newUserSid = UUID.randomUUID().toString();
@@ -225,15 +232,6 @@ public class SignupCompleteService {
         if (!pin.equals(pinConfirm)) {
             throw new BusinessException(UserErrorCode.PIN_CONFIRM_MISMATCH);
         }
-    }
-
-    private static boolean isSameHolderName(String memberName, String holderName) {
-        if (memberName == null || holderName == null) {
-            return false;
-        }
-        String normalizedMember = memberName.replaceAll("\\s+", "");
-        String normalizedHolder = holderName.replaceAll("\\s+", "");
-        return !normalizedMember.isEmpty() && normalizedMember.equals(normalizedHolder);
     }
 
     private static Long parseMemberSn(String rawUserId) {

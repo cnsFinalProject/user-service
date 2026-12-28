@@ -32,6 +32,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.QueryTimeoutException;
@@ -82,8 +85,10 @@ class SignupCompleteServiceTest {
         );
     }
 
-    @Test
-    void 정상_요청시_ACTIVE_확정_후_Valkey_CAS로_USER_세션을_승격하고_200을_반환한다() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {" ", "9011234567890"})
+    void 계좌번호_원문_유무에_따라_저장값을_만들고_가입과_세션_승격을_완료한다(String number) {
         Member pending = pendingMember(10L, "홍길동", LocalDate.of(1997, 4, 12), FIXED_NOW.minus(Duration.ofDays(1)));
         TokenPair userPair = new TokenPair("user.jwt", FIXED_NOW.plus(Duration.ofMinutes(15)), "user.rt", FIXED_NOW.plus(Duration.ofDays(14)));
 
@@ -92,11 +97,18 @@ class SignupCompleteServiceTest {
             .thenReturn(true);
         when(memberSessionRepository.isMemberLifecycleLockHeldBy(eq(10L), anyString())).thenReturn(true);
         when(memberRepository.findById(10L)).thenReturn(Optional.of(pending));
+        ResolvedPrimaryAccount account = sampleAccount("홍길동", number);
         when(tradeAccountClient.resolveAccountForPrimary(10L, "acct_ref_mock_901_001"))
-            .thenReturn(Optional.of(sampleAccount("홍길동")));
+            .thenReturn(Optional.of(account));
         when(passwordEncoder.encode("258147")).thenReturn("$2a$10$pinHash");
-        when(piiCryptoService.encryptAccountNumber("9011234567890")).thenReturn(new byte[] {1, 2, 3});
-        when(piiCryptoService.hashAccountNumber("9011234567890")).thenReturn("acct-hash");
+        byte[] encrypted = {1, 2, 3};
+        if (number == null || number.isBlank()) {
+            when(piiCryptoService.encryptMaskedAccountNumber(account.maskedNumber())).thenReturn(encrypted);
+            when(piiCryptoService.hashFintechUseNum(account.fintechUseNum())).thenReturn("acct-hash");
+        } else {
+            when(piiCryptoService.encryptAccountNumber(number)).thenReturn(encrypted);
+            when(piiCryptoService.hashAccountNumber(number)).thenReturn("acct-hash");
+        }
         when(jwtTokenIssuer.issueUserTokens(eq(10L), anyString(), eq(FIXED_NOW), eq(Duration.ofMinutes(15)), eq(Duration.ofDays(14))))
             .thenReturn(userPair);
         when(jwtTokenIssuer.hashRefreshToken("user.rt")).thenReturn("hashed-user-rt");
@@ -108,7 +120,7 @@ class SignupCompleteServiceTest {
         assertThat(response.status()).isEqualTo("ACTIVE");
         assertThat(response.tokens()).isEqualTo(userPair);
         verify(persistenceService).activateMemberWithPrimaryAccount(
-            eq(10L), eq("$2a$10$pinHash"), any(), any(), eq("acct-hash"), any(), eq(FIXED_NOW), eq(Duration.ofDays(7))
+            eq(10L), eq("$2a$10$pinHash"), eq(account), eq(encrypted), eq("acct-hash"), any(), eq(FIXED_NOW), eq(Duration.ofDays(7))
         );
         verify(memberSessionRepository).releaseMemberLifecycleLock(eq(10L), anyString());
     }
@@ -340,6 +352,10 @@ class SignupCompleteServiceTest {
     }
 
     private static ResolvedPrimaryAccount sampleAccount(String holderName) {
+        return sampleAccount(holderName, "9011234567890");
+    }
+
+    private static ResolvedPrimaryAccount sampleAccount(String holderName, String number) {
         return new ResolvedPrimaryAccount(
             "acct_ref_mock_901_001",
             "901",
@@ -348,7 +364,7 @@ class SignupCompleteServiceTest {
             "901-***-***123",
             holderName,
             "199000000000000000000001",
-            "9011234567890",
+            number,
             FIXED_NOW
         );
     }

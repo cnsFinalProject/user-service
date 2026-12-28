@@ -8,7 +8,10 @@ import com.br.user.dto.AccountCandidatePurpose;
 import com.br.user.dto.AccountCandidatesResponse;
 import com.br.user.dto.AccountView;
 import com.br.user.entity.Member;
+import com.br.user.entity.MemberBankAccount;
+import com.br.user.entity.MemberBankAccountStatus;
 import com.br.user.entity.MemberStatus;
+import com.br.user.repository.MemberBankAccountRepository;
 import com.br.user.repository.MemberRepository;
 import java.time.Clock;
 import java.time.Duration;
@@ -32,6 +35,7 @@ public class AccountCandidateService {
     private static final Duration PENDING_EXPIRATION = Duration.ofDays(7);
 
     private final MemberRepository memberRepository;
+    private final MemberBankAccountRepository memberBankAccountRepository;
     private final TradeAccountClient tradeAccountClient;
     private final Clock clock;
 
@@ -55,7 +59,13 @@ public class AccountCandidateService {
         validateMemberStatusForPurpose(member, purpose, Instant.now(clock));
 
         List<TradeAccountCandidate> candidates = tradeAccountClient.listAccountCandidates(memberSn);
+        String primaryFintechUseNum = purpose == AccountCandidatePurpose.CHANGE
+            ? memberBankAccountRepository.findByMbrSnAndRprsYnTrueAndSttsCd(memberSn, MemberBankAccountStatus.ACTIVE)
+                .map(MemberBankAccount::getFntcUtztnNo).orElse(null)
+            : null;
         List<AccountView> items = candidates.stream()
+            .filter(c -> AccountHolderMatcher.isSameHolderName(member.getRlnm(), c.holderName()))
+            .filter(c -> primaryFintechUseNum == null || !primaryFintechUseNum.equals(c.fintechUseNum()))
             .map(c -> new AccountView(
                 c.accountRef(),
                 c.bankCode(),

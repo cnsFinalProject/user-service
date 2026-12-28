@@ -53,6 +53,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -122,8 +124,9 @@ class MeAndAccountManagementServiceTest {
 
     // ==================== API-USR-19 ====================
 
-    @Test
-    void API_USR_19_ACTIVE_회원의_내_정보와_DB기반_주계좌를_반환한다() {
+    @ParameterizedTest
+    @ValueSource(strings = {"9011234567123", "901-***-***123"})
+    void API_USR_19_원문과_마스킹_저장값_모두_같은_주계좌_표시값을_반환한다(String storedNumber) {
         Member member = buildMember(10L, MemberStatus.ACTIVE, NOW.minus(Duration.ofDays(2)));
         ReflectionTestUtils.setField(member, "pinHash", "$2a$pin");
         MemberCredential local = MemberCredential.builder()
@@ -141,7 +144,7 @@ class MeAndAccountManagementServiceTest {
         when(piiCryptoService.decryptPhone(any())).thenReturn("01012345678");
         when(memberBankAccountRepository.findByMbrSnAndRprsYnTrueAndSttsCd(10L, MemberBankAccountStatus.ACTIVE))
             .thenReturn(Optional.of(account));
-        when(piiCryptoService.decryptAccountNumber(any())).thenReturn("9011234567123");
+        when(piiCryptoService.decryptAccountNumber(any())).thenReturn(storedNumber);
 
         MeResponse response = meQueryService.getMe(10L);
 

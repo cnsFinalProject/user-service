@@ -10,10 +10,12 @@ import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.user.client.TradeAccountCandidate;
 import com.br.user.client.TradeAccountClient;
-import com.br.user.dto.AccountCandidatePurpose;
 import com.br.user.dto.AccountCandidatesResponse;
 import com.br.user.entity.Member;
+import com.br.user.entity.MemberBankAccount;
+import com.br.user.entity.MemberBankAccountStatus;
 import com.br.user.entity.MemberStatus;
+import com.br.user.repository.MemberBankAccountRepository;
 import com.br.user.repository.MemberRepository;
 import java.time.Clock;
 import java.time.Duration;
@@ -42,6 +44,9 @@ class AccountCandidateServiceTest {
     private MemberRepository memberRepository;
 
     @Mock
+    private MemberBankAccountRepository memberBankAccountRepository;
+
+    @Mock
     private TradeAccountClient tradeAccountClient;
 
     private AccountCandidateService service;
@@ -50,6 +55,7 @@ class AccountCandidateServiceTest {
     void setUp() {
         service = new AccountCandidateService(
             memberRepository,
+            memberBankAccountRepository,
             tradeAccountClient,
             Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
         );
@@ -181,8 +187,36 @@ class AccountCandidateServiceTest {
         verifyNoInteractions(tradeAccountClient);
     }
 
+    @Test
+    void 가입_후보에서_타인_명의를_제외하고_공백만_다른_예금주는_허용한다() {
+        when(memberRepository.findById(10L)).thenReturn(Optional.of(member(10L, MemberStatus.PENDING, FIXED_NOW)));
+        when(tradeAccountClient.listAccountCandidates(10L)).thenReturn(List.of(
+            new TradeAccountCandidate("other", "901", null, null, "901-***-***123", "김길동", "1".repeat(24)),
+            new TradeAccountCandidate("mine", "901", null, null, "901-***-***456", " 홍 길동 ", "2".repeat(24))
+        ));
+
+        assertThat(service.listCandidates("10", "SIGNUP").items())
+            .extracting(c -> c.accountRef()).containsExactly("mine");
+        verifyNoInteractions(memberBankAccountRepository);
+    }
+
+    @Test
+    void 변경_후보에서_현재_대표계좌와_핀테크이용번호가_같은_계좌만_제외한다() {
+        when(memberRepository.findById(20L)).thenReturn(Optional.of(member(20L, MemberStatus.ACTIVE, FIXED_NOW)));
+        when(memberBankAccountRepository.findByMbrSnAndRprsYnTrueAndSttsCd(20L, MemberBankAccountStatus.ACTIVE))
+            .thenReturn(Optional.of(MemberBankAccount.builder().fntcUtztnNo("1".repeat(24)).build()));
+        when(tradeAccountClient.listAccountCandidates(20L)).thenReturn(List.of(
+            new TradeAccountCandidate("current", "901", null, null, "901-***-***123", "홍길동", "1".repeat(24)),
+            new TradeAccountCandidate("next", "901", null, null, "901-***-***123", "홍길동", "2".repeat(24))
+        ));
+
+        assertThat(service.listCandidates("20", "CHANGE").items())
+            .extracting(c -> c.accountRef()).containsExactly("next");
+    }
+
     private static Member member(Long sn, MemberStatus status, Instant createdAt) {
         Member member = Member.builder()
+            .rlnm("홍길동")
             .sttsCd(status)
             .crtDt(createdAt)
             .build();

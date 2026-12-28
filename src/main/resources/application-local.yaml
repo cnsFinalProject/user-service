@@ -23,10 +23,14 @@ server:
   # gateway local 프로필의 USER_URL 주소와 같은 포트. 배포는 기본값 8080을 쓴다
   port: 8089
 
+br:
+  trade:
+    base-url: ${TRADE_URL:http://localhost:8083}
+
 user:
   trade:
-    # 로컬 기본은 Mock, 로컬에서 trade-service 실연동 시험 시 USER_TRADE_MOCK=false로 전환
-    mock: ${USER_TRADE_MOCK:true}
+    # 기본은 실연동이며 로컬 단독 기동 시 USER_TRADE_MOCK=true로 모의 계좌 사용
+    mock: ${USER_TRADE_MOCK:false}
     mock-holder-name: ${USER_TRADE_MOCK_HOLDER_NAME:홍길동}
   contract:
     # 로컬 기본은 Mock, 로컬에서 contract-service 실연동 시험 시 USER_CONTRACT_MOCK=false로 전환
