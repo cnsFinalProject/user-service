@@ -18,8 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
  * API-USR-22 회원 탈퇴 DB 트랜잭션 전담 서비스.
  *
  * <p>회원 상태 전환(ACTIVE → WITHDRAWN), 기록 보관 동의(WITHDRAW_RETENTION) 저장,
- * 그리고 EVT-13({@code user-withdrawn}) 발행 경계 호출을 단일 트랜잭션으로 묶어
- * WBS 3.2.7 Outbox 전환 시 업무 데이터와 이벤트가 원자 커밋되도록 보장한다.
+ * EVT-13({@code user-withdrawn}) 아웃박스 저장을 단일 트랜잭션으로 묶는다.
  */
 @Service
 @RequiredArgsConstructor
@@ -66,7 +65,6 @@ public class MemberWithdrawalPersistenceService {
             .build();
         termsAgreementRepository.save(retentionConsent);
 
-        // Outbox 원자 커밋 경계 (3.2.7에서 EventPublisher Outbox 구현체로 교체)
         userWithdrawnEventPublisher.publishUserWithdrawn(memberSn, now);
     }
 }
