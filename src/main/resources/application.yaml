@@ -41,6 +41,7 @@ kakao:
   client-secret: ${KAKAO_CLIENT_SECRET:}
   connect-timeout: 2s
   read-timeout: 5s
+  allowed-redirect-uris: ${KAKAO_ALLOWED_REDIRECT_URIS:}
 
 br:
   trade:

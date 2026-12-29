@@ -18,6 +18,7 @@ import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.common.error.ErrorCode;
 import com.br.user.client.KakaoOAuthClient;
+import com.br.user.config.KakaoProperties;
 import com.br.user.dto.KakaoLinkRequest;
 import com.br.user.entity.CredentialType;
 import com.br.user.entity.Member;
@@ -27,6 +28,7 @@ import com.br.user.repository.MemberCredentialRepository;
 import com.br.user.repository.MemberRepository;
 import com.br.user.repository.MemberSessionRepository;
 import com.br.user.repository.MemberSessionRepository.SessionSnapshot;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,6 +40,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.transaction.TransactionTimedOutException;
 
 @ExtendWith(MockitoExtension.class)
 class KakaoLinkServiceTest {
@@ -45,6 +49,9 @@ class KakaoLinkServiceTest {
     private static final AuthUser USER = new AuthUser(10L, UserRole.USER, null, null);
     private static final String SESSION_ID = "sid-current";
     private static final KakaoLinkRequest REQUEST = new KakaoLinkRequest("test-code", "app://callback");
+    private static final KakaoProperties PROPERTIES = new KakaoProperties(
+        null, null, "test-key", "", null, null, List.of("app://callback")
+    );
     private static final SessionSnapshot ACTIVE_SESSION = new SessionSnapshot(
         SESSION_ID, "USER", "device-1"
     );
@@ -61,7 +68,7 @@ class KakaoLinkServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new KakaoLinkService(kakao, new KakaoLinkPersistenceService(members, credentials), sessions);
+        service = new KakaoLinkService(kakao, PROPERTIES, new KakaoLinkPersistenceService(members, credentials), sessions);
         lenient().when(sessions.findSession(10L)).thenReturn(Optional.of(ACTIVE_SESSION));
         lenient().when(sessions.acquireMemberLifecycleLock(eq(10L), anyString(), any())).thenReturn(true);
         lenient().when(sessions.isMemberLifecycleLockHeldBy(eq(10L), anyString())).thenReturn(true);
@@ -97,6 +104,31 @@ class KakaoLinkServiceTest {
             .isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UNAUTHENTICATED));
         verifyNoInteractions(members, credentials, kakao, sessions);
+    }
+
+    @Test
+    void 허용되지_않은_리다이렉트_주소는_카카오_호출_전에_400을_반환한다() {
+        var disallowed = new KakaoLinkRequest("test-code", "https://evil.example/callback");
+        assertThatThrownBy(() -> service.link(USER, SESSION_ID, disallowed))
+            .isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.VALIDATION_FAILED));
+        verifyNoInteractions(members, credentials, kakao, sessions);
+    }
+
+    @Test
+    void DB_트랜잭션_타임아웃이_발생하면_503을_반환하고_락을_해제한다() {
+        prepareLink(MemberStatus.ACTIVE);
+        when(credentials.saveAndFlush(any())).thenThrow(new QueryTimeoutException("lock wait timeout"));
+        assertFailure(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+        verify(sessions).releaseMemberLifecycleLock(eq(10L), anyString());
+    }
+
+    @Test
+    void 트랜잭션_제한시간_예외가_발생하면_503을_반환하고_락을_해제한다() {
+        prepareLink(MemberStatus.ACTIVE);
+        when(credentials.saveAndFlush(any())).thenThrow(new TransactionTimedOutException("tx timeout"));
+        assertFailure(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+        verify(sessions).releaseMemberLifecycleLock(eq(10L), anyString());
     }
 
     @Test

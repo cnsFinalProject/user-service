@@ -17,6 +17,7 @@ import com.br.user.config.KakaoClientConfig;
 import com.br.user.config.KakaoProperties;
 import com.br.user.service.UserErrorCode;
 import java.net.SocketTimeoutException;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -45,7 +46,7 @@ class HttpKakaoOAuthClientTest {
     private final MockRestServiceServer apiServer = MockRestServiceServer.bindTo(api).build();
 
     private HttpKakaoOAuthClient client(String secret) {
-        var properties = new KakaoProperties(null, null, "fake-key", secret, null, null);
+        var properties = new KakaoProperties(null, null, "fake-key", secret, null, null, List.of(REDIRECT));
         assertThat(properties.toString()).doesNotContain("fake-key", "fake-secret");
         return new HttpKakaoOAuthClient(auth.build(), api.build(), properties);
     }
@@ -77,9 +78,17 @@ class HttpKakaoOAuthClientTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"true, BAD_REQUEST", "false, UNAUTHORIZED", "true, TOO_MANY_REQUESTS", "false, TOO_MANY_REQUESTS", "true, BAD_GATEWAY", "false, SERVICE_UNAVAILABLE"})
-    void 양쪽_API의_오류_상태를_변환하고_본문은_버린다(boolean tokenStep, HttpStatus status) {
-        ErrorCode expected = status.is4xxClientError() && status != HttpStatus.TOO_MANY_REQUESTS
+    @CsvSource({
+        "true, BAD_REQUEST, KAKAO_AUTH_FAILED",
+        "true, UNAUTHORIZED, UPSTREAM_UNAVAILABLE",
+        "false, UNAUTHORIZED, KAKAO_AUTH_FAILED",
+        "true, TOO_MANY_REQUESTS, UPSTREAM_UNAVAILABLE",
+        "false, TOO_MANY_REQUESTS, UPSTREAM_UNAVAILABLE",
+        "true, BAD_GATEWAY, UPSTREAM_UNAVAILABLE",
+        "false, SERVICE_UNAVAILABLE, UPSTREAM_UNAVAILABLE"
+    })
+    void 양쪽_API의_오류_상태를_변환하고_본문은_버린다(boolean tokenStep, HttpStatus status, String expectedName) {
+        ErrorCode expected = expectedName.equals("KAKAO_AUTH_FAILED")
             ? UserErrorCode.KAKAO_AUTH_FAILED
             : CommonErrorCode.UPSTREAM_UNAVAILABLE;
         failAt(tokenStep, withStatus(status).body("fake-code fake-key fake-secret fake-token"), expected);
@@ -120,11 +129,13 @@ class HttpKakaoOAuthClientTest {
     }
 
     @Test
-    void 실제_연동은_키와_두_서버의_보안_주소가_필수다() {
+    void 실제_연동은_키와_허용_리다이렉트_주소와_두_서버의_보안_주소가_필수다() {
         var config = new KakaoClientConfig();
-        var missingKey = new KakaoProperties(null, null, " ", null, null, null);
-        var insecure = new KakaoProperties("http://auth.example", "https:///missing", "fake-key", null, null, null);
+        var missingKey = new KakaoProperties(null, null, " ", null, null, null, List.of(REDIRECT));
+        var missingRedirect = new KakaoProperties(null, null, "fake-key", null, null, null, List.of());
+        var insecure = new KakaoProperties("http://auth.example", "https:///missing", "fake-key", null, null, null, List.of(REDIRECT));
         assertThatThrownBy(() -> config.kauthRestClient(missingKey)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> config.kauthRestClient(missingRedirect)).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> config.kauthRestClient(insecure)).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> config.kapiRestClient(insecure)).isInstanceOf(IllegalStateException.class);
     }

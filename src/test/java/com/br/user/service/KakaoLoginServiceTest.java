@@ -8,15 +8,17 @@ import static org.mockito.Mockito.when;
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.user.client.KakaoOAuthClient;
+import com.br.user.config.KakaoProperties;
 import com.br.user.dto.KakaoLoginRequest;
 import com.br.user.dto.LoginResponse;
 import com.br.user.entity.CredentialType;
 import com.br.user.entity.MemberCredential;
 import com.br.user.repository.MemberCredentialRepository;
+import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -25,6 +27,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 class KakaoLoginServiceTest {
 
     private static final KakaoLoginRequest REQUEST = new KakaoLoginRequest("test-code", "app://callback");
+    private static final KakaoProperties PROPERTIES = new KakaoProperties(
+        null, null, "test-key", "", null, null, List.of("app://callback")
+    );
 
     @Mock
     private KakaoOAuthClient kakao;
@@ -32,8 +37,21 @@ class KakaoLoginServiceTest {
     private MemberCredentialRepository credentials;
     @Mock
     private LoginSessionService sessions;
-    @InjectMocks
     private KakaoLoginService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new KakaoLoginService(kakao, PROPERTIES, credentials, sessions);
+    }
+
+    @Test
+    void 허용되지_않은_리다이렉트_주소는_카카오_호출_전에_400으로_거절한다() {
+        var disallowed = new KakaoLoginRequest("test-code", "https://evil.example/callback");
+        assertThatThrownBy(() -> service.login(disallowed, "device"))
+            .isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.VALIDATION_FAILED));
+        verifyNoInteractions(kakao, credentials, sessions);
+    }
 
     @Test
     void 연동된_카카오_인증수단으로_가입대기를_허용하지_않고_세션을_발급한다() {

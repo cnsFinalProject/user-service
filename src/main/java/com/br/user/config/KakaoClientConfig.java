@@ -28,6 +28,9 @@ public class KakaoClientConfig {
         if (properties.restApiKey().isBlank()) {
             throw new IllegalStateException("카카오 REST API 키가 필요합니다.");
         }
+        if (properties.allowedRedirectUris().isEmpty()) {
+            throw new IllegalStateException("카카오 허용 리다이렉트 주소(KAKAO_ALLOWED_REDIRECT_URIS)가 필요합니다.");
+        }
         final URI uri;
         try {
             uri = URI.create(baseUrl);

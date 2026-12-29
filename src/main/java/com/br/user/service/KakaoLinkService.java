@@ -5,6 +5,7 @@ import com.br.common.auth.UserRole;
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.user.client.KakaoOAuthClient;
+import com.br.user.config.KakaoProperties;
 import com.br.user.dto.KakaoLinkRequest;
 import com.br.user.dto.KakaoLinkResponse;
 import com.br.user.repository.MemberSessionRepository;
@@ -16,7 +17,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionTimedOutException;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,6 +32,7 @@ public class KakaoLinkService {
     private static final Duration MEMBER_LIFECYCLE_LOCK_TTL = Duration.ofSeconds(15);
 
     private final KakaoOAuthClient kakaoOAuthClient;
+    private final KakaoProperties kakaoProperties;
     private final KakaoLinkPersistenceService persistence;
     private final MemberSessionRepository memberSessionRepository;
 
@@ -39,6 +43,9 @@ public class KakaoLinkService {
         }
         if (rawSessionId == null || rawSessionId.isBlank()) {
             throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
+        }
+        if (!kakaoProperties.isAllowedRedirectUri(request.redirectUri())) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_FAILED);
         }
         String currentSid = rawSessionId.strip();
 
@@ -56,6 +63,9 @@ public class KakaoLinkService {
             validateCurrentSessionOrThrow(user.userId(), currentSid);
             ensureLifecycleLockHeldOrThrow(user.userId(), lockToken);
             persistence.saveLink(user.userId(), kakaoUserId);
+        } catch (QueryTimeoutException | TransactionTimedOutException e) {
+            log.warn("카카오 계정 연동 DB 트랜잭션 타임아웃: memberSn={}", user.userId());
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         } catch (DataIntegrityViolationException e) {
             // 저장 트랜잭션 롤백 후 두 유일 키의 충돌 여부를 확인한다.
             if (persistence.hasConflict(user.userId(), kakaoUserId)) {
