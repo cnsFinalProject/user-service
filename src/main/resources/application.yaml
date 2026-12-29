@@ -9,6 +9,11 @@ spring:
       connection-init-sql: SET time_zone = '+00:00'
   jpa:
     open-in-view: false
+  task:
+    scheduling:
+      # OutboxRelay와 가입 만료 배치가 단일 스레드에서 서로 지연시키지 않도록 풀을 분리한다
+      pool:
+        size: 2
   cloud:
     openfeign:
       client:

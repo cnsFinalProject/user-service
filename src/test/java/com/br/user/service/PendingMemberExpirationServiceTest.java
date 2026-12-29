@@ -1,6 +1,7 @@
 package com.br.user.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -127,6 +128,18 @@ class PendingMemberExpirationServiceTest {
 
         assertThat(service.expirePendingMembers()).isEqualTo(4);
         verifyNoMoreInteractions(members);
+    }
+
+    @Test
+    void 배치_크기나_최대_반복_횟수가_0_이하면_생성에_실패한다() {
+        var persistence = new PendingMemberExpirationPersistenceService(
+            new LoginPersistenceService(members, credentials)
+        );
+        Clock fixed = Clock.fixed(NOW, ZoneOffset.UTC);
+        assertThatThrownBy(() -> new PendingMemberExpirationService(members, persistence, sessions, fixed, 0, 2))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new PendingMemberExpirationService(members, persistence, sessions, fixed, 2, 0))
+            .isInstanceOf(IllegalArgumentException.class);
     }
 
     private record Target(Long getSn, Instant getCrtDt) implements PendingExpirationTarget {
