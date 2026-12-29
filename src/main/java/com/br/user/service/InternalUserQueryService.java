@@ -197,7 +197,7 @@ public class InternalUserQueryService {
         return new InternalTransferAccountResponse(fintechUseNum, bankCode, holderName);
     }
 
-    /** INT-USR-08 카카오톡 발송 대상에는 유효한 가입 대기 회원과 정지 회원도 포함한다. */
+    /** INT-USR-08 카카오톡 발송용 · 차용증 작성용(contract) 휴대폰 번호 조회. 유효한 가입 대기 회원과 정지 회원도 포함한다. */
     public InternalUserPhoneResponse getUserPhone(long userId) {
         if (userId <= 0) {
             throw new BusinessException(CommonErrorCode.VALIDATION_FAILED);
