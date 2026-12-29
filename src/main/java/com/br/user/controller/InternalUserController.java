@@ -47,7 +47,7 @@ public class InternalUserController {
             .body(internalUserQueryService.getTransferAccount(userId));
     }
 
-    @Operation(summary = "INT-USR-08 / F-NTF-08-3 카카오톡 발송용 휴대폰 번호 조회")
+    @Operation(summary = "INT-USR-08 / F-NTF-08-3 카카오톡 발송용 · 차용증 작성용(contract) 휴대폰 번호 조회")
     @GetMapping("/{userId}/phone")
     public ResponseEntity<InternalUserPhoneResponse> getUserPhone(@PathVariable long userId) {
         return ResponseEntity.ok()
