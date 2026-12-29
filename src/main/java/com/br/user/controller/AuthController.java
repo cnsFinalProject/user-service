@@ -4,6 +4,7 @@ import com.br.common.auth.AuthUser;
 import com.br.common.auth.CurrentUser;
 import com.br.user.dto.FindLoginIdRequest;
 import com.br.user.dto.FindLoginIdResponse;
+import com.br.user.dto.KakaoLoginRequest;
 import com.br.user.dto.LoginRequest;
 import com.br.user.dto.LoginResponse;
 import com.br.user.dto.PasswordResetRequest;
@@ -11,6 +12,7 @@ import com.br.user.dto.TokenRefreshRequest;
 import com.br.user.dto.TokenRefreshResponse;
 import com.br.user.service.AccountRecoveryService;
 import com.br.user.service.AuthService;
+import com.br.user.service.KakaoLoginService;
 import com.br.user.service.LogoutService;
 import com.br.user.service.TokenRefreshService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -33,6 +35,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     private final AuthService authService;
+    private final KakaoLoginService kakaoLoginService;
     private final TokenRefreshService tokenRefreshService;
     private final LogoutService logoutService;
     private final AccountRecoveryService accountRecoveryService;
@@ -61,6 +64,15 @@ public class AuthController {
         @RequestHeader(value = "X-Device-Id", required = false) String deviceId
     ) {
         logoutService.logout(user.userId(), sessionId, deviceId);
+    }
+
+    @Operation(summary = "API-USR-14 / F-USR-03 카카오 로그인")
+    @PostMapping("/kakao/login")
+    public LoginResponse kakaoLogin(
+        @RequestHeader(value = "X-Device-Id", required = false) String deviceId,
+        @Valid @RequestBody KakaoLoginRequest request
+    ) {
+        return kakaoLoginService.login(request, deviceId);
     }
 
     @Operation(summary = "API-USR-17 / F-USR-04-1 아이디 찾기")

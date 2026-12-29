@@ -5,10 +5,13 @@ import com.br.common.auth.CurrentUser;
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.user.dto.ChangePasswordRequest;
+import com.br.user.dto.KakaoLinkRequest;
+import com.br.user.dto.KakaoLinkResponse;
 import com.br.user.dto.MeResponse;
 import com.br.user.dto.PasswordVerificationRequest;
 import com.br.user.dto.PasswordVerificationResponse;
 import com.br.user.dto.WithdrawMemberRequest;
+import com.br.user.service.KakaoLinkService;
 import com.br.user.service.MeQueryService;
 import com.br.user.service.MemberWithdrawalService;
 import com.br.user.service.PasswordChangeService;
@@ -29,17 +32,28 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 내 정보·비밀번호·탈퇴 HTTP 진입점 (API-USR-19, API-USR-21, API-USR-22, API-USR-24).
+ * 카카오 연동·내 정보·비밀번호·탈퇴 HTTP 진입점.
  */
 @RestController
 @RequestMapping("/api/v1/me")
 @RequiredArgsConstructor
 public class MeController {
 
+    private final KakaoLinkService kakaoLinkService;
     private final MeQueryService meQueryService;
     private final PasswordVerificationService passwordVerificationService;
     private final PasswordChangeService passwordChangeService;
     private final MemberWithdrawalService memberWithdrawalService;
+
+    @Operation(summary = "API-USR-15 / F-USR-12 카카오 계정 연동")
+    @PostMapping("/social/kakao")
+    public KakaoLinkResponse linkKakao(
+        @CurrentUser AuthUser user,
+        @RequestHeader(value = "X-Session-Id", required = false) String sessionId,
+        @Valid @RequestBody KakaoLinkRequest request
+    ) {
+        return kakaoLinkService.link(user, sessionId, request);
+    }
 
     @Operation(summary = "API-USR-19 / F-CTR-03·F-USR-01 내 정보 조회")
     @GetMapping

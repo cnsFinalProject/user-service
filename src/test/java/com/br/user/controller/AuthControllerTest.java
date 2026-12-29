@@ -17,6 +17,7 @@ import com.br.common.error.CommonErrorCode;
 import com.br.common.error.GlobalExceptionHandler;
 import com.br.common.web.CommonWebConfig;
 import com.br.user.dto.FindLoginIdResponse;
+import com.br.user.dto.KakaoLoginRequest;
 import com.br.user.dto.LoginResponse;
 import com.br.user.dto.TokenPair;
 import com.br.user.dto.TokenRefreshRequest;
@@ -25,6 +26,7 @@ import com.br.user.event.UserLoggedOutEventPublisher;
 import com.br.user.repository.MemberSessionRepository;
 import com.br.user.service.AccountRecoveryService;
 import com.br.user.service.AuthService;
+import com.br.user.service.KakaoLoginService;
 import com.br.user.service.LogoutService;
 import com.br.user.service.TokenRefreshService;
 import com.br.user.service.UserErrorCode;
@@ -63,6 +65,8 @@ class AuthControllerTest {
     @MockitoBean
     private AuthService authService;
     @MockitoBean
+    private KakaoLoginService kakaoLoginService;
+    @MockitoBean
     private TokenRefreshService tokenRefreshService;
     @MockitoBean
     private AccountRecoveryService accountRecoveryService;
@@ -74,6 +78,53 @@ class AuthControllerTest {
     private Clock clock;
 
     private static final Instant NOW = Instant.parse("2026-12-23T01:00:00Z");
+
+    @Test
+    void 카카오_로그인은_기기와_인가_정보를_전달하고_공통_로그인_응답을_반환한다() throws Exception {
+        var request = new KakaoLoginRequest("mock-kakao-code", "https://app.example/callback");
+        var tokens = new TokenPair("test-at", NOW.plusSeconds(900), "test-rt", NOW.plusSeconds(1209600));
+        when(kakaoLoginService.login(request, "device-a"))
+            .thenReturn(new LoginResponse(tokens, "ACTIVE", "NONE", true));
+
+        mockMvc.perform(post("/api/v1/auth/kakao/login")
+                .header("X-Device-Id", "device-a")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"authorizationCode":"mock-kakao-code","redirectUri":"https://app.example/callback"}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.tokens.accessToken").value("test-at"))
+            .andExpect(jsonPath("$.status").value("ACTIVE"))
+            .andExpect(jsonPath("$.nextStep").value("NONE"))
+            .andExpect(jsonPath("$.replacedOtherDevice").value(true));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "relative", " https://app.example", "https://app.example/abc def", "https://app.example/\\n"})
+    void 카카오_리다이렉트_주소가_잘못되면_보정하지_않고_거절한다(String uri) throws Exception {
+        mockMvc.perform(post("/api/v1/auth/kakao/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"authorizationCode":"mock-kakao-code","redirectUri":"%s"}
+                    """.formatted(uri)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+            .andExpect(jsonPath("$.fieldErrors[0].field").value("redirectUri"));
+        verifyNoInteractions(kakaoLoginService);
+    }
+
+    @Test
+    void 기기_헤더가_없어도_카카오_미연동은_404다() throws Exception {
+        when(kakaoLoginService.login(any(), eq(null)))
+            .thenThrow(new BusinessException(UserErrorCode.KAKAO_NOT_LINKED));
+        mockMvc.perform(post("/api/v1/auth/kakao/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"authorizationCode":"mock-kakao-code","redirectUri":"app://callback"}
+                    """))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.code").value("KAKAO_NOT_LINKED"));
+    }
 
     @Test
     void 인증_헤더_없이_리프레시_토큰으로_재발급한다() throws Exception {

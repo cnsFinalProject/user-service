@@ -65,7 +65,7 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest
 @AutoConfigureMockMvc
 @Testcontainers
-@DisplayName("WBS 3.2.5 내 정보·비밀번호·PIN·탈퇴 MariaDB·Valkey 통합 및 동시성 검증")
+@DisplayName("내 정보·카카오 연동·비밀번호·PIN·탈퇴 MariaDB·Valkey 통합 및 동시성 검증")
 class MyInfoAndWithdrawalIntegrationTest {
 
     @Container
@@ -112,6 +112,116 @@ class MyInfoAndWithdrawalIntegrationTest {
 
     @MockitoBean
     private ContractClient contractClient;
+
+    @Test
+    void 카카오_연동_후_로그인하면_카카오_인증수단과_단일_기기_세션만_갱신한다() throws Exception {
+        Long memberSn = saveActiveMember("kakaologin", "01000009001", "ci-kakao-1", "Pass1234!", "258147").getSn();
+        Instant now = Instant.now();
+        memberSessionRepository.saveSession(
+            memberSn, "sid-kakao-link-1", "rt-hash", "USER", now.plus(Duration.ofDays(1)), now
+        );
+        String body = """
+            {"authorizationCode":"mock-kakao-code","redirectUri":"app://callback"}
+            """;
+        mockMvc.perform(post("/api/v1/auth/kakao/login").contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.code").value("KAKAO_NOT_LINKED"));
+        mockMvc.perform(post("/api/v1/me/social/kakao")
+                .header("X-User-Id", memberSn).header("X-User-Role", "USER")
+                .header("X-Session-Id", "sid-kakao-link-1")
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.kakaoLinked").value(true));
+
+        MemberCredential linked = memberCredentialRepository.findByMbrSnAndCertTypeCd(memberSn, CredentialType.KAKAO)
+            .orElseThrow();
+        assertThat(linked.getOffrMbrNo()).matches("[1-9][0-9]*");
+        assertThat(linked.getLgnId()).isNull();
+        assertThat(linked.getPswdHash()).isNull();
+        assertThat(linked.getLastLgnDt()).isNull();
+
+        for (String device : List.of("device-a", "device-b")) {
+            mockMvc.perform(post("/api/v1/auth/kakao/login").header("X-Device-Id", device)
+                    .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tokens.accessToken").isNotEmpty())
+                .andExpect(jsonPath("$.tokens.refreshToken").isNotEmpty())
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.nextStep").value("NONE"))
+                .andExpect(jsonPath("$.replacedOtherDevice").value(device.equals("device-b")));
+            var session = memberSessionRepository.findSession(memberSn).orElseThrow();
+            assertThat(session.deviceId()).isEqualTo(device);
+            assertThat(session.tokenType()).isEqualTo("USER");
+        }
+        assertThat(memberCredentialRepository.findById(linked.getSn()).orElseThrow().getLastLgnDt()).isNotNull();
+        assertThat(memberCredentialRepository.findByMbrSnAndCertTypeCd(memberSn, CredentialType.LOCAL)
+            .orElseThrow().getLastLgnDt()).isNull();
+    }
+
+    @Test
+    void 같은_카카오_번호를_다른_회원에게_연동하거나_한_회원이_다시_연동하면_409다() throws Exception {
+        Long owner = saveActiveMember("kakaoowner", "01000009002", "ci-kakao-2", "Pass1234!", "258147").getSn();
+        Long other = saveActiveMember("kakaoother", "01000009003", "ci-kakao-3", "Pass1234!", "258147").getSn();
+        Instant now = Instant.now();
+        memberSessionRepository.saveSession(owner, "sid-owner", "rt-hash", "USER", now.plus(Duration.ofDays(1)), now);
+        memberSessionRepository.saveSession(other, "sid-other", "rt-hash", "USER", now.plus(Duration.ofDays(1)), now);
+        String body = """
+            {"authorizationCode":"mock-kakao-duplicate","redirectUri":"app://callback"}
+            """;
+        mockMvc.perform(post("/api/v1/me/social/kakao")
+                .header("X-User-Id", owner).header("X-User-Role", "USER").header("X-Session-Id", "sid-owner")
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isOk());
+
+        // 다른 회원은 사전 검사를 통과하므로 실제 DB의 제공자 회원번호 유일 제약에 걸린다.
+        mockMvc.perform(post("/api/v1/me/social/kakao")
+                .header("X-User-Id", other).header("X-User-Role", "USER").header("X-Session-Id", "sid-other")
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("KAKAO_ALREADY_LINKED"));
+        mockMvc.perform(post("/api/v1/me/social/kakao")
+                .header("X-User-Id", owner).header("X-User-Role", "USER").header("X-Session-Id", "sid-owner")
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("KAKAO_ALREADY_LINKED"));
+
+        assertThat(memberCredentialRepository.existsByMbrSnAndCertTypeCd(other, CredentialType.KAKAO)).isFalse();
+        assertThat(memberCredentialRepository.existsByMbrSnAndCertTypeCd(owner, CredentialType.KAKAO)).isTrue();
+    }
+
+    @Test
+    void 세션이_교체되거나_로그아웃된_상태에서는_카카오_연동이_401로_차단된다() throws Exception {
+        Long memberSn = saveActiveMember("kakaosess", "01000009004", "ci-kakao-4", "Pass1234!", "258147").getSn();
+        Instant now = Instant.now();
+        memberSessionRepository.saveSession(
+            memberSn, "sid-active-new", "rt-hash", "USER", now.plus(Duration.ofDays(1)), now
+        );
+        String body = """
+            {"authorizationCode":"mock-kakao-stale","redirectUri":"app://callback"}
+            """;
+
+        // 다른 기기 로그인으로 교체된 이전 세션 ID 요청은 401 거절
+        mockMvc.perform(post("/api/v1/me/social/kakao")
+                .header("X-User-Id", memberSn).header("X-User-Role", "USER")
+                .header("X-Session-Id", "sid-stale-old")
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+
+        // 로그아웃 후 세션 삭제 상태에서도 401 거절
+        mockMvc.perform(post("/api/v1/auth/logout")
+                .header("X-User-Id", memberSn).header("X-User-Role", "USER")
+                .header("X-Session-Id", "sid-active-new"))
+            .andExpect(status().isNoContent());
+        mockMvc.perform(post("/api/v1/me/social/kakao")
+                .header("X-User-Id", memberSn).header("X-User-Role", "USER")
+                .header("X-Session-Id", "sid-active-new")
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+
+        assertThat(memberCredentialRepository.existsByMbrSnAndCertTypeCd(memberSn, CredentialType.KAKAO)).isFalse();
+    }
 
     @Test
     void API_USR_19_ACTIVE와_PENDING_회원의_내_정보를_실제_DB_기준으로_조회한다() throws Exception {

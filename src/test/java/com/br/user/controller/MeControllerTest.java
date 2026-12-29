@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -17,9 +18,12 @@ import com.br.common.error.CommonErrorCode;
 import com.br.common.error.GlobalExceptionHandler;
 import com.br.common.web.CommonWebConfig;
 import com.br.user.dto.AccountView;
+import com.br.user.dto.KakaoLinkRequest;
+import com.br.user.dto.KakaoLinkResponse;
 import com.br.user.dto.MeResponse;
 import com.br.user.dto.OpenContractItem;
 import com.br.user.dto.PasswordVerificationResponse;
+import com.br.user.service.KakaoLinkService;
 import com.br.user.service.MeQueryService;
 import com.br.user.service.MemberWithdrawalService;
 import com.br.user.service.PasswordChangeService;
@@ -47,6 +51,9 @@ class MeControllerTest {
     private MockMvc mockMvc;
 
     @MockitoBean
+    private KakaoLinkService kakaoLinkService;
+
+    @MockitoBean
     private MeQueryService meQueryService;
 
     @MockitoBean
@@ -57,6 +64,50 @@ class MeControllerTest {
 
     @MockitoBean
     private MemberWithdrawalService memberWithdrawalService;
+
+    @Test
+    void 카카오_연동은_인증된_회원으로_처리하고_연동_결과를_반환한다() throws Exception {
+        when(kakaoLinkService.link(
+            org.mockito.ArgumentMatchers.argThat(user -> user.userId() == 10L),
+            eq("sid-kakao-1"),
+            eq(new KakaoLinkRequest("test-code", "app://callback"))
+        )).thenReturn(new KakaoLinkResponse(true));
+        mockMvc.perform(post("/api/v1/me/social/kakao")
+                .header("X-User-Id", "10")
+                .header("X-User-Role", "USER")
+                .header("X-Session-Id", "sid-kakao-1")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"authorizationCode":"test-code","redirectUri":"app://callback"}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.kakaoLinked").value(true));
+    }
+
+    @Test
+    void 인증_헤더가_없으면_카카오_연동을_거절한다() throws Exception {
+        mockMvc.perform(post("/api/v1/me/social/kakao")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"authorizationCode":"test-code","redirectUri":"app://callback"}
+                    """))
+            .andExpect(status().isUnauthorized());
+        verifyNoInteractions(kakaoLinkService);
+    }
+
+    @Test
+    void 카카오_인가_코드를_입력하지_않으면_400을_반환한다() throws Exception {
+        mockMvc.perform(post("/api/v1/me/social/kakao")
+                .header("X-User-Id", "10")
+                .header("X-User-Role", "USER")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"authorizationCode":" ","redirectUri":"app://callback"}
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        verifyNoInteractions(kakaoLinkService);
+    }
 
     @Test
     void API_USR_19_내_정보_조회_성공시_200_OK와_no_store_헤더를_반환한다() throws Exception {
