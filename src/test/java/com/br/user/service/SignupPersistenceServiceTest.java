@@ -347,6 +347,38 @@ class SignupPersistenceServiceTest {
         verify(memberCredentialRepository).deleteByMbrSn(35L);
     }
 
+    @Test
+    void 다른_CI의_전화번호_만료_경합에서_상대가_ACTIVE로_전환돼도_maskedLoginId를_노출하지_않는다() {
+        Member expiredPhoneOwner = Member.builder()
+            .sttsCd(MemberStatus.PENDING)
+            .crtDt(NOW.minus(Duration.ofDays(8)))
+            .build();
+        ReflectionTestUtils.setField(expiredPhoneOwner, "sn", 46L);
+        Member activatedPhoneOwner = Member.builder()
+            .sttsCd(MemberStatus.ACTIVE)
+            .crtDt(NOW.minus(Duration.ofDays(8)))
+            .build();
+        ReflectionTestUtils.setField(activatedPhoneOwner, "sn", 46L);
+
+        when(memberRepository.findByCiHash("ci-hash-new")).thenReturn(Optional.empty());
+        when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
+        when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.of(expiredPhoneOwner));
+        when(memberRepository.expirePendingIfEligible(eq(46L), eq(NOW.minus(PENDING_EXPIRATION)), eq(NOW)))
+            .thenReturn(0);
+        when(memberRepository.findByIdForUpdate(46L)).thenReturn(Optional.of(activatedPhoneOwner));
+
+        assertThatThrownBy(() -> persistenceService.confirmPendingMember(
+            sampleReservation(), sampleAgreedTerms(), sampleVerified(),
+            "ci-hash-new", "phone-hash-1", new byte[] {1}, NOW, PENDING_EXPIRATION
+        ))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(ex -> {
+                BusinessException be = (BusinessException) ex;
+                assertThat(be.getErrorCode()).isEqualTo(UserErrorCode.DUPLICATE_IDENTITY);
+                assertThat(be.getDetails()).doesNotContainKey("maskedLoginId");
+            });
+    }
+
     private static SignupReservation sampleReservation() {
         return new SignupReservation("baro2026", "$2a$10$hash", "rt-hash", NOW.plus(Duration.ofMinutes(20)));
     }

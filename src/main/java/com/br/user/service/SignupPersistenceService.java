@@ -70,7 +70,7 @@ public class SignupPersistenceService {
                 return new ConfirmedSignup(existing.getSn(), existing.getCrtDt(), resumeLoginId);
             }
             if (existing.isPendingExpired(pendingCutoff)) {
-                expirePendingOrThrowDuplicate(existing.getSn(), pendingCutoff, now);
+                expirePendingOrThrowDuplicate(existing.getSn(), pendingCutoff, now, true);
             } else {
                 throw duplicateIdentityException(existing);
             }
@@ -111,7 +111,8 @@ public class SignupPersistenceService {
             if (phoneOwner.getSttsCd() == MemberStatus.EXPIRED) {
                 // 동일 트랜잭션 스냅샷에서 이미 만료 커밋된 회원이 재조회된 경우이므로 통과한다.
             } else if (phoneOwner.isPendingExpired(pendingCutoff)) {
-                expirePendingOrThrowDuplicate(phoneOwner.getSn(), pendingCutoff, now);
+                // 다른 CI의 전화번호 점유 경로에서는 타인의 maskedLoginId를 절대 노출하지 않는다.
+                expirePendingOrThrowDuplicate(phoneOwner.getSn(), pendingCutoff, now, false);
             } else {
                 throw new BusinessException(UserErrorCode.DUPLICATE_IDENTITY);
             }
@@ -198,13 +199,21 @@ public class SignupPersistenceService {
         throw new BusinessException(UserErrorCode.DUPLICATE_IDENTITY);
     }
 
-    private void expirePendingOrThrowDuplicate(Long memberSn, Instant pendingCutoff, Instant now) {
+    private void expirePendingOrThrowDuplicate(
+        Long memberSn,
+        Instant pendingCutoff,
+        Instant now,
+        boolean exposeMaskedLoginId
+    ) {
         int updated = memberRepository.expirePendingIfEligible(memberSn, pendingCutoff, now);
         if (updated == 0) {
             // MariaDB REPEATABLE READ 스냅샷 오판을 막기 위해 Current Read로 최신 상태를 확인한다.
             Member reloaded = memberRepository.findByIdForUpdate(memberSn).orElse(null);
             if (reloaded == null || reloaded.getSttsCd() == MemberStatus.EXPIRED) {
                 return;
+            }
+            if (!exposeMaskedLoginId) {
+                throw new BusinessException(UserErrorCode.DUPLICATE_IDENTITY);
             }
             throw duplicateIdentityException(reloaded);
         }
