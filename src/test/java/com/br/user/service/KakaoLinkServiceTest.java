@@ -3,6 +3,10 @@ package com.br.user.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -21,6 +25,8 @@ import com.br.user.entity.MemberCredential;
 import com.br.user.entity.MemberStatus;
 import com.br.user.repository.MemberCredentialRepository;
 import com.br.user.repository.MemberRepository;
+import com.br.user.repository.MemberSessionRepository;
+import com.br.user.repository.MemberSessionRepository.SessionSnapshot;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,7 +43,11 @@ import org.springframework.dao.DataIntegrityViolationException;
 class KakaoLinkServiceTest {
 
     private static final AuthUser USER = new AuthUser(10L, UserRole.USER, null, null);
+    private static final String SESSION_ID = "sid-current";
     private static final KakaoLinkRequest REQUEST = new KakaoLinkRequest("test-code", "app://callback");
+    private static final SessionSnapshot ACTIVE_SESSION = new SessionSnapshot(
+        SESSION_ID, "USER", "device-1"
+    );
 
     @Mock
     private KakaoOAuthClient kakao;
@@ -45,19 +55,25 @@ class KakaoLinkServiceTest {
     private MemberRepository members;
     @Mock
     private MemberCredentialRepository credentials;
+    @Mock
+    private MemberSessionRepository sessions;
     private KakaoLinkService service;
 
     @BeforeEach
     void setUp() {
-        service = new KakaoLinkService(kakao, new KakaoLinkPersistenceService(members, credentials));
+        service = new KakaoLinkService(kakao, new KakaoLinkPersistenceService(members, credentials), sessions);
+        lenient().when(sessions.findSession(10L)).thenReturn(Optional.of(ACTIVE_SESSION));
+        lenient().when(sessions.acquireMemberLifecycleLock(eq(10L), anyString(), any())).thenReturn(true);
+        lenient().when(sessions.isMemberLifecycleLockHeldBy(eq(10L), anyString())).thenReturn(true);
     }
 
     @Test
     void 활성_회원에게_카카오_회원번호만_연동한다() {
         prepareLink(MemberStatus.ACTIVE);
-        assertThat(service.link(USER, REQUEST).kakaoLinked()).isTrue();
+        assertThat(service.link(USER, SESSION_ID, REQUEST).kakaoLinked()).isTrue();
         var saved = ArgumentCaptor.forClass(MemberCredential.class);
         verify(credentials).saveAndFlush(saved.capture());
+        verify(sessions).releaseMemberLifecycleLock(eq(10L), anyString());
         assertThat(saved.getValue().getMbrSn()).isEqualTo(10L);
         assertThat(saved.getValue().getCertTypeCd()).isEqualTo(CredentialType.KAKAO);
         assertThat(saved.getValue().getOffrMbrNo()).isEqualTo("999");
@@ -69,10 +85,43 @@ class KakaoLinkServiceTest {
     @Test
     void 관리자_권한으로는_연동할_수_없다() {
         var admin = new AuthUser(10L, UserRole.ADMIN, null, null);
-        assertThatThrownBy(() -> service.link(admin, REQUEST))
+        assertThatThrownBy(() -> service.link(admin, SESSION_ID, REQUEST))
             .isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.FORBIDDEN));
-        verifyNoInteractions(members, credentials, kakao);
+        verifyNoInteractions(members, credentials, kakao, sessions);
+    }
+
+    @Test
+    void 세션_헤더가_없으면_카카오_호출_전에_401을_반환한다() {
+        assertThatThrownBy(() -> service.link(USER, " ", REQUEST))
+            .isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UNAUTHENTICATED));
+        verifyNoInteractions(members, credentials, kakao, sessions);
+    }
+
+    @Test
+    void 카카오_외부_호출_도중_세션이_교체되면_저장하지_않고_401을_반환한다() {
+        when(members.findById(10L)).thenReturn(member(MemberStatus.ACTIVE));
+        when(kakao.fetchKakaoUserId("test-code", "app://callback")).thenReturn("999");
+        SessionSnapshot replaced = new SessionSnapshot("sid-new-device", "USER", "device-2");
+        when(sessions.findSession(10L)).thenReturn(Optional.of(ACTIVE_SESSION), Optional.of(replaced));
+
+        assertFailure(CommonErrorCode.UNAUTHENTICATED);
+        verify(members, never()).findByIdForUpdate(anyLong());
+        verify(credentials, never()).saveAndFlush(any());
+        verify(sessions).releaseMemberLifecycleLock(eq(10L), anyString());
+    }
+
+    @Test
+    void 카카오_외부_호출_도중_로그아웃되면_저장하지_않고_401을_반환한다() {
+        when(members.findById(10L)).thenReturn(member(MemberStatus.ACTIVE));
+        when(kakao.fetchKakaoUserId("test-code", "app://callback")).thenReturn("999");
+        when(sessions.findSession(10L)).thenReturn(Optional.of(ACTIVE_SESSION), Optional.empty());
+
+        assertFailure(CommonErrorCode.UNAUTHENTICATED);
+        verify(members, never()).findByIdForUpdate(anyLong());
+        verify(credentials, never()).saveAndFlush(any());
+        verify(sessions).releaseMemberLifecycleLock(eq(10L), anyString());
     }
 
     @ParameterizedTest
@@ -112,6 +161,7 @@ class KakaoLinkServiceTest {
         prepareLink(MemberStatus.SUSPENDED);
         assertFailure(UserErrorCode.ACCOUNT_SUSPENDED);
         verify(credentials, never()).saveAndFlush(any());
+        verify(sessions).releaseMemberLifecycleLock(eq(10L), anyString());
     }
 
     @ParameterizedTest
@@ -125,6 +175,7 @@ class KakaoLinkServiceTest {
                 .thenReturn(Optional.of(MemberCredential.builder().mbrSn(11L).build()));
         }
         assertFailure(UserErrorCode.KAKAO_ALREADY_LINKED);
+        verify(sessions).releaseMemberLifecycleLock(eq(10L), anyString());
     }
 
     @Test
@@ -132,7 +183,8 @@ class KakaoLinkServiceTest {
         prepareLink(MemberStatus.ACTIVE);
         var failure = new DataIntegrityViolationException("기타 무결성 오류");
         when(credentials.saveAndFlush(any())).thenThrow(failure);
-        assertThatThrownBy(() -> service.link(USER, REQUEST)).isSameAs(failure);
+        assertThatThrownBy(() -> service.link(USER, SESSION_ID, REQUEST)).isSameAs(failure);
+        verify(sessions).releaseMemberLifecycleLock(eq(10L), anyString());
     }
 
     private void prepareLink(MemberStatus finalStatus) {
@@ -146,7 +198,7 @@ class KakaoLinkServiceTest {
     }
 
     private void assertFailure(ErrorCode expected) {
-        assertThatThrownBy(() -> service.link(USER, REQUEST))
+        assertThatThrownBy(() -> service.link(USER, SESSION_ID, REQUEST))
             .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode()).isEqualTo(expected));
     }
 }

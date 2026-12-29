@@ -49,9 +49,10 @@ public class MeController {
     @PostMapping("/social/kakao")
     public KakaoLinkResponse linkKakao(
         @CurrentUser AuthUser user,
+        @RequestHeader(value = "X-Session-Id", required = false) String sessionId,
         @Valid @RequestBody KakaoLinkRequest request
     ) {
-        return kakaoLinkService.link(user, request);
+        return kakaoLinkService.link(user, sessionId, request);
     }
 
     @Operation(summary = "API-USR-19 / F-CTR-03·F-USR-01 내 정보 조회")

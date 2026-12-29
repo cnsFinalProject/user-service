@@ -67,11 +67,15 @@ class MeControllerTest {
 
     @Test
     void 카카오_연동은_인증된_회원으로_처리하고_연동_결과를_반환한다() throws Exception {
-        when(kakaoLinkService.link(org.mockito.ArgumentMatchers.argThat(user -> user.userId() == 10L),
-            eq(new KakaoLinkRequest("test-code", "app://callback")))).thenReturn(new KakaoLinkResponse(true));
+        when(kakaoLinkService.link(
+            org.mockito.ArgumentMatchers.argThat(user -> user.userId() == 10L),
+            eq("sid-kakao-1"),
+            eq(new KakaoLinkRequest("test-code", "app://callback"))
+        )).thenReturn(new KakaoLinkResponse(true));
         mockMvc.perform(post("/api/v1/me/social/kakao")
                 .header("X-User-Id", "10")
                 .header("X-User-Role", "USER")
+                .header("X-Session-Id", "sid-kakao-1")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                     {"authorizationCode":"test-code","redirectUri":"app://callback"}

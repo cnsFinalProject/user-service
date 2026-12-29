@@ -39,10 +39,10 @@ public class HttpKakaoOAuthClient implements KakaoOAuthClient {
             .headers(headers -> headers.setBearerAuth(accessToken)))
             .path("id");
 
-        if (!id.isIntegralNumber() || id.bigIntegerValue().signum() <= 0) {
+        if (!id.isIntegralNumber() || !id.canConvertToLong() || id.longValue() <= 0) {
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
-        return id.asString();
+        return Long.toString(id.longValue());
     }
 
     private String exchangeCode(String authorizationCode, String redirectUri) {

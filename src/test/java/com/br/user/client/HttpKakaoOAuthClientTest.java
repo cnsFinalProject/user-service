@@ -96,7 +96,7 @@ class HttpKakaoOAuthClientTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "{}", "{\"id\":null}", "{\"id\":0}", "{\"id\":-1}", "{\"id\":1.2}", "{\"id\":\"1\"}"})
+    @ValueSource(strings = {"", "{}", "{\"id\":null}", "{\"id\":0}", "{\"id\":-1}", "{\"id\":1.2}", "{\"id\":\"1\"}", "{\"id\":9223372036854775808}"})
     void 양의_정수_회원번호가_없으면_503을_반환한다(String body) {
         failAt(false, withSuccess(body, MediaType.APPLICATION_JSON), CommonErrorCode.UPSTREAM_UNAVAILABLE);
     }
