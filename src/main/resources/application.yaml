@@ -48,6 +48,10 @@ br:
     base-url: ${TRADE_URL:http://trade-service:8080}
 
 user:
+  pending-expiration:
+    fixed-delay-ms: ${USER_PENDING_EXPIRATION_DELAY_MS:300000}
+    batch-size: 100
+    max-batches-per-run: 20
   trade:
     # 기본은 HttpTradeAccountClient로 INT-TR-01 실호출
     mock: ${USER_TRADE_MOCK:false}
