@@ -84,7 +84,8 @@ public class SignupPersistenceService {
             if (owner.isPresent() && owner.get().isPendingExpired(pendingCutoff)) {
                 int expired = memberRepository.expirePendingIfEligible(ownerSn, pendingCutoff, now);
                 if (expired == 0) {
-                    Member reloadedOwner = memberRepository.findById(ownerSn).orElse(null);
+                    // MariaDB REPEATABLE READ 스냅샷 오판을 막기 위해 Current Read로 최신 상태를 확인한다.
+                    Member reloadedOwner = memberRepository.findByIdForUpdate(ownerSn).orElse(null);
                     if (reloadedOwner == null || reloadedOwner.getSttsCd() == MemberStatus.EXPIRED) {
                         memberCredentialRepository.deleteByMbrSn(ownerSn);
                         memberCredentialRepository.flush();
@@ -195,7 +196,8 @@ public class SignupPersistenceService {
     private void expirePendingOrThrowDuplicate(Long memberSn, Instant pendingCutoff, Instant now) {
         int updated = memberRepository.expirePendingIfEligible(memberSn, pendingCutoff, now);
         if (updated == 0) {
-            Member reloaded = memberRepository.findById(memberSn).orElse(null);
+            // MariaDB REPEATABLE READ 스냅샷 오판을 막기 위해 Current Read로 최신 상태를 확인한다.
+            Member reloaded = memberRepository.findByIdForUpdate(memberSn).orElse(null);
             if (reloaded == null || reloaded.getSttsCd() == MemberStatus.EXPIRED) {
                 return;
             }

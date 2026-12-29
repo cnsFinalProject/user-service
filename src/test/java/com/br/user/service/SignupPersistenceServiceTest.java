@@ -287,7 +287,7 @@ class SignupPersistenceServiceTest {
         when(memberRepository.findByCiHash("ci-hash-1")).thenReturn(Optional.of(expiredPending));
         when(memberRepository.expirePendingIfEligible(eq(34L), eq(NOW.minus(PENDING_EXPIRATION)), eq(NOW)))
             .thenReturn(0);
-        when(memberRepository.findById(34L)).thenReturn(Optional.of(alreadyExpired));
+        when(memberRepository.findByIdForUpdate(34L)).thenReturn(Optional.of(alreadyExpired));
         when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
         when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.empty());
         when(memberRepository.saveAndFlush(any(Member.class))).thenAnswer(inv -> {
