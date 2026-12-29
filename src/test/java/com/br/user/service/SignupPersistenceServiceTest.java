@@ -305,6 +305,48 @@ class SignupPersistenceServiceTest {
         assertThat(result.resumeLoginId()).isNull();
     }
 
+    @Test
+    void 배치가_먼저_EXPIRED로_커밋한_뒤_후속_아이디와_전화번호_조회가_스냅샷의_EXPIRED_회원을_읽어도_신규_가입한다() {
+        Member expiredPending = Member.builder()
+            .sttsCd(MemberStatus.PENDING)
+            .crtDt(NOW.minus(Duration.ofDays(8)))
+            .build();
+        ReflectionTestUtils.setField(expiredPending, "sn", 35L);
+        Member alreadyExpired = Member.builder()
+            .sttsCd(MemberStatus.EXPIRED)
+            .crtDt(NOW.minus(Duration.ofDays(8)))
+            .build();
+        ReflectionTestUtils.setField(alreadyExpired, "sn", 35L);
+        MemberCredential snapshotCredential = MemberCredential.builder()
+            .mbrSn(35L)
+            .certTypeCd(CredentialType.LOCAL)
+            .lgnId("baro2026")
+            .pswdHash("old-hash")
+            .build();
+
+        when(memberRepository.findByCiHash("ci-hash-1")).thenReturn(Optional.of(expiredPending));
+        when(memberRepository.expirePendingIfEligible(eq(35L), eq(NOW.minus(PENDING_EXPIRATION)), eq(NOW)))
+            .thenReturn(0);
+        when(memberRepository.findByIdForUpdate(35L)).thenReturn(Optional.of(alreadyExpired));
+        when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.of(snapshotCredential));
+        when(memberRepository.findById(35L)).thenReturn(Optional.of(alreadyExpired));
+        when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.of(alreadyExpired));
+        when(memberRepository.saveAndFlush(any(Member.class))).thenAnswer(inv -> {
+            Member m = inv.getArgument(0);
+            ReflectionTestUtils.setField(m, "sn", 105L);
+            return m;
+        });
+
+        ConfirmedSignup result = persistenceService.confirmPendingMember(
+            sampleReservation(), sampleAgreedTerms(), sampleVerified(),
+            "ci-hash-1", "phone-hash-1", new byte[] {1}, NOW, PENDING_EXPIRATION
+        );
+
+        assertThat(result.memberSn()).isEqualTo(105L);
+        assertThat(result.resumeLoginId()).isNull();
+        verify(memberCredentialRepository).deleteByMbrSn(35L);
+    }
+
     private static SignupReservation sampleReservation() {
         return new SignupReservation("baro2026", "$2a$10$hash", "rt-hash", NOW.plus(Duration.ofMinutes(20)));
     }

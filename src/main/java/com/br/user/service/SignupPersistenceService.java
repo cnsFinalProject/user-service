@@ -76,12 +76,15 @@ public class SignupPersistenceService {
             }
         }
 
-        // 2단계: 로그인 아이디 점유 재확인 (7일 경과 PENDING은 만료 처리 후 해제)
+        // 2단계: 로그인 아이디 점유 재확인 (7일 경과 PENDING은 만료 처리 후 해제, 스냅샷상 이미 EXPIRED면 멱등 정리 후 통과)
         Optional<MemberCredential> existingCredential = memberCredentialRepository.findByLgnId(reservation.loginId());
         if (existingCredential.isPresent()) {
             Long ownerSn = existingCredential.get().getMbrSn();
             Optional<Member> owner = memberRepository.findById(ownerSn);
-            if (owner.isPresent() && owner.get().isPendingExpired(pendingCutoff)) {
+            if (owner.isEmpty() || owner.get().getSttsCd() == MemberStatus.EXPIRED) {
+                memberCredentialRepository.deleteByMbrSn(ownerSn);
+                memberCredentialRepository.flush();
+            } else if (owner.get().isPendingExpired(pendingCutoff)) {
                 int expired = memberRepository.expirePendingIfEligible(ownerSn, pendingCutoff, now);
                 if (expired == 0) {
                     // MariaDB REPEATABLE READ 스냅샷 오판을 막기 위해 Current Read로 최신 상태를 확인한다.
@@ -101,11 +104,13 @@ public class SignupPersistenceService {
             }
         }
 
-        // 2-1단계: 전화번호 해시 점유 재확인 (7일 경과 PENDING은 만료 처리 후 해제, 다른 CI에는 maskedLoginId 미노출)
+        // 2-1단계: 전화번호 해시 점유 재확인 (7일 경과 PENDING은 만료 처리 후 해제, 이미 EXPIRED 스냅샷 잔존이면 통과)
         Optional<Member> existingByPhone = memberRepository.findByTelnoHash(phoneHash);
         if (existingByPhone.isPresent()) {
             Member phoneOwner = existingByPhone.get();
-            if (phoneOwner.isPendingExpired(pendingCutoff)) {
+            if (phoneOwner.getSttsCd() == MemberStatus.EXPIRED) {
+                // 동일 트랜잭션 스냅샷에서 이미 만료 커밋된 회원이 재조회된 경우이므로 통과한다.
+            } else if (phoneOwner.isPendingExpired(pendingCutoff)) {
                 expirePendingOrThrowDuplicate(phoneOwner.getSn(), pendingCutoff, now);
             } else {
                 throw new BusinessException(UserErrorCode.DUPLICATE_IDENTITY);
