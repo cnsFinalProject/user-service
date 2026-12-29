@@ -9,6 +9,11 @@ spring:
       connection-init-sql: SET time_zone = '+00:00'
   jpa:
     open-in-view: false
+  task:
+    scheduling:
+      # OutboxRelay와 가입 만료 배치가 단일 스레드에서 서로 지연시키지 않도록 풀을 분리한다
+      pool:
+        size: 2
   cloud:
     openfeign:
       client:
@@ -48,6 +53,10 @@ br:
     base-url: ${TRADE_URL:http://trade-service:8080}
 
 user:
+  pending-expiration:
+    fixed-delay-ms: ${USER_PENDING_EXPIRATION_DELAY_MS:300000}
+    batch-size: 100
+    max-batches-per-run: 20
   trade:
     # 기본은 HttpTradeAccountClient로 INT-TR-01 실호출
     mock: ${USER_TRADE_MOCK:false}

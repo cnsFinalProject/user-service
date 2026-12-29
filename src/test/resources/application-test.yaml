@@ -2,5 +2,9 @@ br:
   outbox:
     relay-delay-ms: 86400000
 
+user:
+  pending-expiration:
+    fixed-delay-ms: 86400000
+
 kakao:
   allowed-redirect-uris: app://callback,baroborrow://oauth/kakao,baroborrow://kakao
