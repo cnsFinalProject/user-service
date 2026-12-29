@@ -3,6 +3,7 @@ name: Dev ECR CD
 on:
   push:
     branches: [develop]
+  workflow_dispatch:
 
 permissions:
   id-token: write
