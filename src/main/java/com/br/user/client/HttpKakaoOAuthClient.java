@@ -78,7 +78,8 @@ public class HttpKakaoOAuthClient implements KakaoOAuthClient {
             JsonNode response = request.retrieve()
                 .onStatus(status -> !status.is2xxSuccessful(), (req, res) -> {
                     // 오류 본문에 인가 코드 등이 포함될 수 있어 예외에 넣지 않는다.
-                    if (res.getStatusCode().is4xxClientError()) {
+                    // 429 호출량 제한은 사용자 인가 실패가 아니라 외부 일시 장애(503)로 분류한다.
+                    if (res.getStatusCode().is4xxClientError() && res.getStatusCode().value() != 429) {
                         throw new BusinessException(UserErrorCode.KAKAO_AUTH_FAILED);
                     }
                     throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);

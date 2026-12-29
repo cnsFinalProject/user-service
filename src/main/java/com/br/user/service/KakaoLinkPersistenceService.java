@@ -27,7 +27,11 @@ public class KakaoLinkPersistenceService {
         }
     }
 
-    @Transactional
+    /**
+     * 회원 생애주기 락 TTL(15초)보다 짧은 DB 트랜잭션 타임아웃(5초)을 강제해
+     * 장시간 행 잠금 대기로 락 만료 이후 뒤늦게 커밋되는 경합을 방지한다.
+     */
+    @Transactional(timeout = 5)
     public void saveLink(long memberSn, String kakaoUserId) {
         requireActive(members.findByIdForUpdate(memberSn));
         credentials.saveAndFlush(MemberCredential.builder()

@@ -77,10 +77,12 @@ class HttpKakaoOAuthClientTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"true, BAD_REQUEST", "false, UNAUTHORIZED", "true, BAD_GATEWAY", "false, SERVICE_UNAVAILABLE"})
+    @CsvSource({"true, BAD_REQUEST", "false, UNAUTHORIZED", "true, TOO_MANY_REQUESTS", "false, TOO_MANY_REQUESTS", "true, BAD_GATEWAY", "false, SERVICE_UNAVAILABLE"})
     void 양쪽_API의_오류_상태를_변환하고_본문은_버린다(boolean tokenStep, HttpStatus status) {
-        failAt(tokenStep, withStatus(status).body("fake-code fake-key fake-secret fake-token"),
-            status.is4xxClientError() ? UserErrorCode.KAKAO_AUTH_FAILED : CommonErrorCode.UPSTREAM_UNAVAILABLE);
+        ErrorCode expected = status.is4xxClientError() && status != HttpStatus.TOO_MANY_REQUESTS
+            ? UserErrorCode.KAKAO_AUTH_FAILED
+            : CommonErrorCode.UPSTREAM_UNAVAILABLE;
+        failAt(tokenStep, withStatus(status).body("fake-code fake-key fake-secret fake-token"), expected);
     }
 
     @ParameterizedTest
