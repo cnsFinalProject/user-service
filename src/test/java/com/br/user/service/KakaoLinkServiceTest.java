@@ -1,0 +1,152 @@
+package com.br.user.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.br.common.auth.AuthUser;
+import com.br.common.auth.UserRole;
+import com.br.common.error.BusinessException;
+import com.br.common.error.CommonErrorCode;
+import com.br.common.error.ErrorCode;
+import com.br.user.client.KakaoOAuthClient;
+import com.br.user.dto.KakaoLinkRequest;
+import com.br.user.entity.CredentialType;
+import com.br.user.entity.Member;
+import com.br.user.entity.MemberCredential;
+import com.br.user.entity.MemberStatus;
+import com.br.user.repository.MemberCredentialRepository;
+import com.br.user.repository.MemberRepository;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
+
+@ExtendWith(MockitoExtension.class)
+class KakaoLinkServiceTest {
+
+    private static final AuthUser USER = new AuthUser(10L, UserRole.USER, null, null);
+    private static final KakaoLinkRequest REQUEST = new KakaoLinkRequest("test-code", "app://callback");
+
+    @Mock
+    private KakaoOAuthClient kakao;
+    @Mock
+    private MemberRepository members;
+    @Mock
+    private MemberCredentialRepository credentials;
+    private KakaoLinkService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new KakaoLinkService(kakao, new KakaoLinkPersistenceService(members, credentials));
+    }
+
+    @Test
+    void 활성_회원에게_카카오_회원번호만_연동한다() {
+        prepareLink(MemberStatus.ACTIVE);
+        assertThat(service.link(USER, REQUEST).kakaoLinked()).isTrue();
+        var saved = ArgumentCaptor.forClass(MemberCredential.class);
+        verify(credentials).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getMbrSn()).isEqualTo(10L);
+        assertThat(saved.getValue().getCertTypeCd()).isEqualTo(CredentialType.KAKAO);
+        assertThat(saved.getValue().getOffrMbrNo()).isEqualTo("999");
+        assertThat(saved.getValue().getLgnId()).isNull();
+        assertThat(saved.getValue().getPswdHash()).isNull();
+        assertThat(REQUEST.toString()).doesNotContain(REQUEST.authorizationCode());
+    }
+
+    @Test
+    void 관리자_권한으로는_연동할_수_없다() {
+        var admin = new AuthUser(10L, UserRole.ADMIN, null, null);
+        assertThatThrownBy(() -> service.link(admin, REQUEST))
+            .isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.FORBIDDEN));
+        verifyNoInteractions(members, credentials, kakao);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"WITHDRAWN, ACCOUNT_WITHDRAWN", "SUSPENDED, ACCOUNT_SUSPENDED", "PENDING, FORBIDDEN", "EXPIRED, FORBIDDEN"})
+    void 활성_상태가_아니면_카카오_호출_전에_거절한다(MemberStatus status, String error) {
+        when(members.findById(10L)).thenReturn(member(status));
+        assertFailure(error.equals("FORBIDDEN") ? CommonErrorCode.FORBIDDEN : UserErrorCode.valueOf(error));
+        verifyNoInteractions(credentials, kakao);
+    }
+
+    @Test
+    void 회원이_없으면_인가_코드를_사용하지_않는다() {
+        assertFailure(UserErrorCode.MEMBER_NOT_FOUND);
+        verifyNoInteractions(credentials, kakao);
+    }
+
+    @Test
+    void 이미_연동한_회원은_인가_코드를_사용하지_않는다() {
+        when(members.findById(10L)).thenReturn(member(MemberStatus.ACTIVE));
+        when(credentials.existsByMbrSnAndCertTypeCd(10L, CredentialType.KAKAO)).thenReturn(true);
+        assertFailure(UserErrorCode.KAKAO_ALREADY_LINKED);
+        verifyNoInteractions(kakao);
+    }
+
+    @Test
+    void 카카오_인증_실패시_저장하지_않는다() {
+        when(members.findById(10L)).thenReturn(member(MemberStatus.ACTIVE));
+        when(kakao.fetchKakaoUserId("test-code", "app://callback"))
+            .thenThrow(new BusinessException(UserErrorCode.KAKAO_AUTH_FAILED));
+        assertFailure(UserErrorCode.KAKAO_AUTH_FAILED);
+        verify(members, never()).findByIdForUpdate(10L);
+        verify(credentials, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void 외부_호출_중_정지된_회원은_저장_직전에_거절한다() {
+        prepareLink(MemberStatus.SUSPENDED);
+        assertFailure(UserErrorCode.ACCOUNT_SUSPENDED);
+        verify(credentials, never()).saveAndFlush(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void 같은_회원이나_같은_카카오_번호의_동시_연동은_충돌이다(boolean sameMember) {
+        prepareLink(MemberStatus.ACTIVE);
+        when(credentials.existsByMbrSnAndCertTypeCd(10L, CredentialType.KAKAO)).thenReturn(false, sameMember);
+        when(credentials.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException("중복"));
+        if (!sameMember) {
+            when(credentials.findByCertTypeCdAndOffrMbrNo(CredentialType.KAKAO, "999"))
+                .thenReturn(Optional.of(MemberCredential.builder().mbrSn(11L).build()));
+        }
+        assertFailure(UserErrorCode.KAKAO_ALREADY_LINKED);
+    }
+
+    @Test
+    void 다른_무결성_오류를_중복으로_처리하지_않는다() {
+        prepareLink(MemberStatus.ACTIVE);
+        var failure = new DataIntegrityViolationException("기타 무결성 오류");
+        when(credentials.saveAndFlush(any())).thenThrow(failure);
+        assertThatThrownBy(() -> service.link(USER, REQUEST)).isSameAs(failure);
+    }
+
+    private void prepareLink(MemberStatus finalStatus) {
+        when(members.findById(10L)).thenReturn(member(MemberStatus.ACTIVE));
+        when(kakao.fetchKakaoUserId("test-code", "app://callback")).thenReturn("999");
+        when(members.findByIdForUpdate(10L)).thenReturn(member(finalStatus));
+    }
+
+    private Optional<Member> member(MemberStatus status) {
+        return Optional.of(Member.builder().sttsCd(status).build());
+    }
+
+    private void assertFailure(ErrorCode expected) {
+        assertThatThrownBy(() -> service.link(USER, REQUEST))
+            .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode()).isEqualTo(expected));
+    }
+}
