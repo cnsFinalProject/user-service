@@ -29,14 +29,18 @@ public class InternalUserController {
 
     @Operation(summary = "INT-USR-01 / F-CTR-03·06·17 당사자 요약 및 가입 단계 조회")
     @GetMapping("/{userId}/summary")
-    public InternalUserSummaryResponse getUserSummary(@PathVariable long userId) {
-        return internalUserQueryService.getUserSummary(userId);
+    public ResponseEntity<InternalUserSummaryResponse> getUserSummary(@PathVariable long userId) {
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(internalUserQueryService.getUserSummary(userId));
     }
 
     @Operation(summary = "INT-USR-02 / F-CTR-07 로그인 아이디로 초대 대상 조회")
     @GetMapping("/by-login-id/{loginId}")
-    public InternalUserLookupResponse findUserByLoginId(@PathVariable String loginId) {
-        return internalUserQueryService.findUserByLoginId(loginId);
+    public ResponseEntity<InternalUserLookupResponse> findUserByLoginId(@PathVariable String loginId) {
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(internalUserQueryService.findUserByLoginId(loginId));
     }
 
     @Operation(summary = "INT-USR-05 / F-TR-02·04 송금용 주계좌 조회")

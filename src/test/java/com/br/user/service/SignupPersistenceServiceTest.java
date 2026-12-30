@@ -287,7 +287,7 @@ class SignupPersistenceServiceTest {
         when(memberRepository.findByCiHash("ci-hash-1")).thenReturn(Optional.of(expiredPending));
         when(memberRepository.expirePendingIfEligible(eq(34L), eq(NOW.minus(PENDING_EXPIRATION)), eq(NOW)))
             .thenReturn(0);
-        when(memberRepository.findById(34L)).thenReturn(Optional.of(alreadyExpired));
+        when(memberRepository.findByIdForUpdate(34L)).thenReturn(Optional.of(alreadyExpired));
         when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
         when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.empty());
         when(memberRepository.saveAndFlush(any(Member.class))).thenAnswer(inv -> {
@@ -303,6 +303,80 @@ class SignupPersistenceServiceTest {
 
         assertThat(result.memberSn()).isEqualTo(104L);
         assertThat(result.resumeLoginId()).isNull();
+    }
+
+    @Test
+    void 배치가_먼저_EXPIRED로_커밋한_뒤_후속_아이디와_전화번호_조회가_스냅샷의_EXPIRED_회원을_읽어도_신규_가입한다() {
+        Member expiredPending = Member.builder()
+            .sttsCd(MemberStatus.PENDING)
+            .crtDt(NOW.minus(Duration.ofDays(8)))
+            .build();
+        ReflectionTestUtils.setField(expiredPending, "sn", 35L);
+        Member alreadyExpired = Member.builder()
+            .sttsCd(MemberStatus.EXPIRED)
+            .crtDt(NOW.minus(Duration.ofDays(8)))
+            .build();
+        ReflectionTestUtils.setField(alreadyExpired, "sn", 35L);
+        MemberCredential snapshotCredential = MemberCredential.builder()
+            .mbrSn(35L)
+            .certTypeCd(CredentialType.LOCAL)
+            .lgnId("baro2026")
+            .pswdHash("old-hash")
+            .build();
+
+        when(memberRepository.findByCiHash("ci-hash-1")).thenReturn(Optional.of(expiredPending));
+        when(memberRepository.expirePendingIfEligible(eq(35L), eq(NOW.minus(PENDING_EXPIRATION)), eq(NOW)))
+            .thenReturn(0);
+        when(memberRepository.findByIdForUpdate(35L)).thenReturn(Optional.of(alreadyExpired));
+        when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.of(snapshotCredential));
+        when(memberRepository.findById(35L)).thenReturn(Optional.of(alreadyExpired));
+        when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.of(alreadyExpired));
+        when(memberRepository.saveAndFlush(any(Member.class))).thenAnswer(inv -> {
+            Member m = inv.getArgument(0);
+            ReflectionTestUtils.setField(m, "sn", 105L);
+            return m;
+        });
+
+        ConfirmedSignup result = persistenceService.confirmPendingMember(
+            sampleReservation(), sampleAgreedTerms(), sampleVerified(),
+            "ci-hash-1", "phone-hash-1", new byte[] {1}, NOW, PENDING_EXPIRATION
+        );
+
+        assertThat(result.memberSn()).isEqualTo(105L);
+        assertThat(result.resumeLoginId()).isNull();
+        verify(memberCredentialRepository).deleteByMbrSn(35L);
+    }
+
+    @Test
+    void 다른_CI의_전화번호_만료_경합에서_상대가_ACTIVE로_전환돼도_maskedLoginId를_노출하지_않는다() {
+        Member expiredPhoneOwner = Member.builder()
+            .sttsCd(MemberStatus.PENDING)
+            .crtDt(NOW.minus(Duration.ofDays(8)))
+            .build();
+        ReflectionTestUtils.setField(expiredPhoneOwner, "sn", 46L);
+        Member activatedPhoneOwner = Member.builder()
+            .sttsCd(MemberStatus.ACTIVE)
+            .crtDt(NOW.minus(Duration.ofDays(8)))
+            .build();
+        ReflectionTestUtils.setField(activatedPhoneOwner, "sn", 46L);
+
+        when(memberRepository.findByCiHash("ci-hash-new")).thenReturn(Optional.empty());
+        when(memberCredentialRepository.findByLgnId("baro2026")).thenReturn(Optional.empty());
+        when(memberRepository.findByTelnoHash("phone-hash-1")).thenReturn(Optional.of(expiredPhoneOwner));
+        when(memberRepository.expirePendingIfEligible(eq(46L), eq(NOW.minus(PENDING_EXPIRATION)), eq(NOW)))
+            .thenReturn(0);
+        when(memberRepository.findByIdForUpdate(46L)).thenReturn(Optional.of(activatedPhoneOwner));
+
+        assertThatThrownBy(() -> persistenceService.confirmPendingMember(
+            sampleReservation(), sampleAgreedTerms(), sampleVerified(),
+            "ci-hash-new", "phone-hash-1", new byte[] {1}, NOW, PENDING_EXPIRATION
+        ))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(ex -> {
+                BusinessException be = (BusinessException) ex;
+                assertThat(be.getErrorCode()).isEqualTo(UserErrorCode.DUPLICATE_IDENTITY);
+                assertThat(be.getDetails()).doesNotContainKey("maskedLoginId");
+            });
     }
 
     private static SignupReservation sampleReservation() {
