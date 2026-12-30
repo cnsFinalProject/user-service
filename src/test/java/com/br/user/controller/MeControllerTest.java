@@ -70,7 +70,7 @@ class MeControllerTest {
         when(kakaoLinkService.link(
             org.mockito.ArgumentMatchers.argThat(user -> user.userId() == 10L),
             eq("sid-kakao-1"),
-            eq(new KakaoLinkRequest("test-code", "app://callback"))
+            eq(new KakaoLinkRequest("test-access-token"))
         )).thenReturn(new KakaoLinkResponse(true));
         mockMvc.perform(post("/api/v1/me/social/kakao")
                 .header("X-User-Id", "10")
@@ -78,7 +78,7 @@ class MeControllerTest {
                 .header("X-Session-Id", "sid-kakao-1")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                    {"authorizationCode":"test-code","redirectUri":"app://callback"}
+                    {"accessToken":"test-access-token"}
                     """))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.kakaoLinked").value(true));
@@ -89,20 +89,20 @@ class MeControllerTest {
         mockMvc.perform(post("/api/v1/me/social/kakao")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                    {"authorizationCode":"test-code","redirectUri":"app://callback"}
+                    {"accessToken":"test-access-token"}
                     """))
             .andExpect(status().isUnauthorized());
         verifyNoInteractions(kakaoLinkService);
     }
 
     @Test
-    void 카카오_인가_코드를_입력하지_않으면_400을_반환한다() throws Exception {
+    void 카카오_액세스_토큰을_입력하지_않으면_400을_반환한다() throws Exception {
         mockMvc.perform(post("/api/v1/me/social/kakao")
                 .header("X-User-Id", "10")
                 .header("X-User-Role", "USER")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                    {"authorizationCode":" ","redirectUri":"app://callback"}
+                    {"accessToken":" "}
                     """))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));

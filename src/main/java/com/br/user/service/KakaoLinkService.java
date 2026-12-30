@@ -5,7 +5,6 @@ import com.br.common.auth.UserRole;
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.user.client.KakaoOAuthClient;
-import com.br.user.config.KakaoProperties;
 import com.br.user.dto.KakaoLinkRequest;
 import com.br.user.dto.KakaoLinkResponse;
 import com.br.user.repository.MemberSessionRepository;
@@ -32,7 +31,6 @@ public class KakaoLinkService {
     private static final Duration MEMBER_LIFECYCLE_LOCK_TTL = Duration.ofSeconds(15);
 
     private final KakaoOAuthClient kakaoOAuthClient;
-    private final KakaoProperties kakaoProperties;
     private final KakaoLinkPersistenceService persistence;
     private final MemberSessionRepository memberSessionRepository;
 
@@ -44,17 +42,14 @@ public class KakaoLinkService {
         if (rawSessionId == null || rawSessionId.isBlank()) {
             throw new BusinessException(CommonErrorCode.UNAUTHENTICATED);
         }
-        if (!kakaoProperties.isAllowedRedirectUri(request.redirectUri())) {
-            throw new BusinessException(CommonErrorCode.VALIDATION_FAILED);
-        }
         String currentSid = rawSessionId.strip();
 
         // 1단계: 외부 호출 전 현재 세션 일치 및 연동 가능 상태 사전 검증
         validateCurrentSessionOrThrow(user.userId(), currentSid);
         persistence.checkLinkable(user.userId());
 
-        // 2단계: DB 트랜잭션·생애주기 락 밖에서 카카오 일회용 인가 코드 교환
-        String kakaoUserId = kakaoOAuthClient.fetchKakaoUserId(request.authorizationCode(), request.redirectUri());
+        // 2단계: DB 트랜잭션·생애주기 락 밖에서 카카오 액세스 토큰 검증 및 사용자 ID 조회
+        String kakaoUserId = kakaoOAuthClient.fetchKakaoUserId(request.accessToken());
 
         // 3단계: 회원 생애주기 분산 락 안에서 현재 세션 재검증 후 DB 저장 (외부 호출 중 세션 교체·로그아웃 경합 차단)
         String lockToken = UUID.randomUUID().toString();

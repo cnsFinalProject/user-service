@@ -80,8 +80,8 @@ class AuthControllerTest {
     private static final Instant NOW = Instant.parse("2026-12-23T01:00:00Z");
 
     @Test
-    void 카카오_로그인은_기기와_인가_정보를_전달하고_공통_로그인_응답을_반환한다() throws Exception {
-        var request = new KakaoLoginRequest("mock-kakao-code", "https://app.example/callback");
+    void 카카오_로그인은_기기와_액세스_토큰을_전달하고_공통_로그인_응답을_반환한다() throws Exception {
+        var request = new KakaoLoginRequest("mock-kakao-token");
         var tokens = new TokenPair("test-at", NOW.plusSeconds(900), "test-rt", NOW.plusSeconds(1209600));
         when(kakaoLoginService.login(request, "device-a"))
             .thenReturn(new LoginResponse(tokens, "ACTIVE", "NONE", true));
@@ -90,7 +90,7 @@ class AuthControllerTest {
                 .header("X-Device-Id", "device-a")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                    {"authorizationCode":"mock-kakao-code","redirectUri":"https://app.example/callback"}
+                    {"accessToken":"mock-kakao-token"}
                     """))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.tokens.accessToken").value("test-at"))
@@ -100,16 +100,14 @@ class AuthControllerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "relative", " https://app.example", "https://app.example/abc def", "https://app.example/\\n"})
-    void 카카오_리다이렉트_주소가_잘못되면_보정하지_않고_거절한다(String uri) throws Exception {
+    @ValueSource(strings = {"{}", "{\"accessToken\":\" \"}"})
+    void 카카오_액세스_토큰이_비어있으면_400으로_거절한다(String body) throws Exception {
         mockMvc.perform(post("/api/v1/auth/kakao/login")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""
-                    {"authorizationCode":"mock-kakao-code","redirectUri":"%s"}
-                    """.formatted(uri)))
+                .content(body))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
-            .andExpect(jsonPath("$.fieldErrors[0].field").value("redirectUri"));
+            .andExpect(jsonPath("$.fieldErrors[0].field").value("accessToken"));
         verifyNoInteractions(kakaoLoginService);
     }
 
@@ -120,7 +118,7 @@ class AuthControllerTest {
         mockMvc.perform(post("/api/v1/auth/kakao/login")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                    {"authorizationCode":"mock-kakao-code","redirectUri":"app://callback"}
+                    {"accessToken":"mock-kakao-token"}
                     """))
             .andExpect(status().isNotFound())
             .andExpect(jsonPath("$.code").value("KAKAO_NOT_LINKED"));
