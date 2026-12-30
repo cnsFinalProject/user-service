@@ -142,6 +142,20 @@ class SignupServiceTest {
     }
 
     @Test
+    void 이미_임시_예약된_아이디로_가입_시작시_BCrypt_연산_없이_즉시_409를_반환한다() {
+        when(memberCredentialRepository.findByLgnId("baro01")).thenReturn(Optional.empty());
+        when(signupReservationRepository.existsReservedLoginId("baro01")).thenReturn(true);
+
+        var request = new SignupStartRequest("baro01", "Pass1234!", "Pass1234!");
+        assertThatThrownBy(() -> signupService.startSignup(request))
+            .isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(UserErrorCode.LOGIN_ID_TAKEN));
+
+        verifyNoInteractions(memberRepository, passwordEncoder, jwtTokenIssuer);
+        verify(signupReservationRepository, never()).reserveSignup(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void 정회원이_점유한_아이디는_사용_불가다() {
         MemberCredential credential = MemberCredential.builder()
             .mbrSn(10L)
