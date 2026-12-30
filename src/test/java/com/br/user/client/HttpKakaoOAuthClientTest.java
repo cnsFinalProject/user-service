@@ -20,6 +20,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -155,13 +156,14 @@ class HttpKakaoOAuthClientTest {
     void 동시_호출_상한을_초과하면_외부_호출_없이_503을_반환하고_완료_후_슬롯을_회수한다() throws Exception {
         CountDownLatch inFlight = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean releasedInTime = new AtomicBoolean(false);
         RestClient.Builder blockingBuilder = RestClient.builder().baseUrl("https://kapi.kakao.com");
         MockRestServiceServer blockingServer = MockRestServiceServer.bindTo(blockingBuilder).build();
         blockingServer.expect(requestTo(TOKEN_INFO_URL))
             .andRespond(req -> {
                 inFlight.countDown();
                 try {
-                    release.await(5, TimeUnit.SECONDS);
+                    releasedInTime.set(release.await(5, TimeUnit.SECONDS));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -178,12 +180,17 @@ class HttpKakaoOAuthClientTest {
             Future<String> first = executor.submit(() -> limitedClient.fetchKakaoUserId("token-1"));
             assertThat(inFlight.await(5, TimeUnit.SECONDS)).isTrue();
 
-            assertThatThrownBy(() -> limitedClient.fetchKakaoUserId("token-overflow"))
+            // 점유 중 연속 2회 초과 요청 모두 거절되는지 확인(실패 경로의 슬롯 과다 반환 방어)
+            assertThatThrownBy(() -> limitedClient.fetchKakaoUserId("token-overflow-1"))
+                .isInstanceOfSatisfying(BusinessException.class,
+                    e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+            assertThatThrownBy(() -> limitedClient.fetchKakaoUserId("token-overflow-2"))
                 .isInstanceOfSatisfying(BusinessException.class,
                     e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
 
             release.countDown();
             assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo("1001");
+            assertThat(releasedInTime.get()).isTrue();
         }
 
         // 앞선 호출 완료 후 슬롯이 반환되어 후속 호출은 정상 통과

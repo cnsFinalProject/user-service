@@ -142,7 +142,8 @@ class SignupServiceTest {
     }
 
     @Test
-    void 이미_임시_예약된_아이디로_가입_시작시_DB조회와_BCrypt_연산_없이_즉시_409를_반환한다() {
+    void 이미_임시_예약된_아이디로_가입_시작시_BCrypt_연산_없이_즉시_409를_반환한다() {
+        when(memberCredentialRepository.findByLgnId("baro01")).thenReturn(Optional.empty());
         when(signupReservationRepository.existsReservedLoginId("baro01")).thenReturn(true);
 
         var request = new SignupStartRequest("baro01", "Pass1234!", "Pass1234!");
@@ -150,7 +151,7 @@ class SignupServiceTest {
             .isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.getErrorCode()).isEqualTo(UserErrorCode.LOGIN_ID_TAKEN));
 
-        verifyNoInteractions(memberCredentialRepository, memberRepository, passwordEncoder, jwtTokenIssuer);
+        verifyNoInteractions(memberRepository, passwordEncoder, jwtTokenIssuer);
         verify(signupReservationRepository, never()).reserveSignup(any(), any(), any(), any(), any(), any());
     }
 
@@ -299,8 +300,7 @@ class SignupServiceTest {
             .isInstanceOf(BusinessException.class)
             .extracting("errorCode")
             .isEqualTo(UserErrorCode.LOGIN_ID_TAKEN);
-        verify(signupReservationRepository).existsReservedLoginId("active01");
-        verify(signupReservationRepository, never()).reserveSignup(any(), any(), any(), any(), any(), any());
+        verifyNoInteractions(signupReservationRepository);
     }
 
     @Test
