@@ -147,11 +147,26 @@ class SingleDeviceSessionContractTest {
         assertThat(loggedOutEvents).isEmpty();
         assertThat(simulateGatewaySessionCheck(claimsB)).isEqualTo(GatewayResult.ALLOW);
 
-        // 6. B기기 Refresh Token 정상 회전 (sidB 유지)
-        TokenRefreshResponse refreshedB = tokenRefreshService.refresh(new TokenRefreshRequest(loginB.tokens().refreshToken()));
+        // 6. B기기 Refresh Token 정상 회전 (sidB 유지 + 새 Refresh Token 발급 + 구 Refresh Token 재사용 차단)
+        String initialRefreshB = loginB.tokens().refreshToken();
+        TokenRefreshResponse refreshedB = tokenRefreshService.refresh(new TokenRefreshRequest(initialRefreshB));
+        String rotatedRefreshB = refreshedB.tokens().refreshToken();
+        assertThat(rotatedRefreshB).isNotEqualTo(initialRefreshB);
+
         JWTClaimsSet refreshedClaimsB = parseAndVerifyAccessToken(refreshedB.tokens().accessToken());
         assertThat(refreshedClaimsB.getStringClaim("sid")).isEqualTo(sidB);
         assertThat(simulateGatewaySessionCheck(refreshedClaimsB)).isEqualTo(GatewayResult.ALLOW);
+
+        // 회전 직후 이전 Refresh Token 재사용 -> 401 UNAUTHENTICATED
+        assertThatExceptionOfType(BusinessException.class)
+            .isThrownBy(() -> tokenRefreshService.refresh(new TokenRefreshRequest(initialRefreshB)))
+            .satisfies(e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UNAUTHENTICATED));
+
+        // 새로 발급된 Refresh Token으로 추가 재발급 성공
+        TokenRefreshResponse secondRefreshedB = tokenRefreshService.refresh(new TokenRefreshRequest(rotatedRefreshB));
+        assertThat(secondRefreshedB.tokens().refreshToken()).isNotEqualTo(rotatedRefreshB);
+        assertThat(parseAndVerifyAccessToken(secondRefreshedB.tokens().accessToken()).getStringClaim("sid"))
+            .isEqualTo(sidB);
     }
 
     @Test

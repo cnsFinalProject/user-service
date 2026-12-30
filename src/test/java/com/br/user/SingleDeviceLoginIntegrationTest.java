@@ -121,7 +121,6 @@ class SingleDeviceLoginIntegrationTest {
     @BeforeEach
     void setUp() {
         reset(kakaoOAuthClient, contractClient, kafkaTemplate);
-        outboxEventRepository.deleteAll();
         when(kafkaTemplate.send(any(ProducerRecord.class)))
             .thenReturn(CompletableFuture.completedFuture(null));
     }
@@ -186,20 +185,45 @@ class SingleDeviceLoginIntegrationTest {
         assertValkeySession(member.getSn(), sidB, "USER", "device-b");
         assertThat(outboxEventsFor(member.getSn())).hasSize(1);
 
-        // 5. B기기 Refresh Token 회전 성공 (sidB 유지)
+        // 5. B기기 Refresh Token 회전 성공 (sidB 유지 + 새 Refresh 발급 + 구 Refresh 재사용 차단 + 신 Refresh 재회전 성공)
+        String initialRefreshB = loginB.get("tokens").get("refreshToken").asString();
         MvcResult refreshRes = mockMvc.perform(post("/api/v1/auth/token/refresh")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(jsonMapper.writeValueAsString(Map.of(
-                    "refreshToken", loginB.get("tokens").get("refreshToken").asString()
+                    "refreshToken", initialRefreshB
                 ))))
             .andExpect(status().isOk())
             .andReturn();
         JsonNode refreshed = jsonMapper.readTree(refreshRes.getResponse().getContentAsString());
+        String rotatedRefreshB = refreshed.get("tokens").get("refreshToken").asString();
+        assertThat(rotatedRefreshB).isNotEqualTo(initialRefreshB);
         String refreshedSid = SignedJWT.parse(refreshed.get("tokens").get("accessToken").asString())
             .getJWTClaimsSet()
             .getStringClaim("sid");
         assertThat(refreshedSid).isEqualTo(sidB);
         assertValkeySession(member.getSn(), sidB, "USER", "device-b");
+
+        // 구 Refresh Token 재사용 -> 401 UNAUTHENTICATED
+        mockMvc.perform(post("/api/v1/auth/token/refresh")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(jsonMapper.writeValueAsString(Map.of(
+                    "refreshToken", initialRefreshB
+                ))))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+
+        // 신 Refresh Token으로 추가 재발급 성공
+        MvcResult secondRefreshRes = mockMvc.perform(post("/api/v1/auth/token/refresh")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(jsonMapper.writeValueAsString(Map.of(
+                    "refreshToken", rotatedRefreshB
+                ))))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode secondRefreshed = jsonMapper.readTree(secondRefreshRes.getResponse().getContentAsString());
+        assertThat(secondRefreshed.get("tokens").get("refreshToken").asString()).isNotEqualTo(rotatedRefreshB);
+        assertThat(SignedJWT.parse(secondRefreshed.get("tokens").get("accessToken").asString())
+            .getJWTClaimsSet().getStringClaim("sid")).isEqualTo(sidB);
     }
 
     @Test
@@ -266,12 +290,13 @@ class SingleDeviceLoginIntegrationTest {
             .andExpect(status().isUnauthorized())
             .andExpect(jsonPath("$.code").value("SESSION_REPLACED"));
 
-        // 4. B기기 세션을 USER로 승격 -> 이전 ONBOARDING Refresh는 401 UNAUTHENTICATED (SESSION_REPLACED 아님)
+        // 4. B기기 세션을 USER로 승격 -> Valkey 승격 상태 확인 후 이전 ONBOARDING Refresh는 401 UNAUTHENTICATED
         Instant now = Instant.now();
         assertThat(memberSessionRepository.promoteOnboardingToUser(
             member.getSn(), sidOnbB, "sid-promoted-user", "hash-promoted", "device-onb-b",
             now.plus(Duration.ofDays(14)), now
         )).isTrue();
+        assertValkeySession(member.getSn(), "sid-promoted-user", "USER", "device-onb-b");
         ReflectionTestUtils.setField(member, "sttsCd", MemberStatus.ACTIVE);
         memberRepository.save(member);
 
@@ -321,7 +346,6 @@ class SingleDeviceLoginIntegrationTest {
         JsonNode loginB = performLocalLogin("singledev5", "Pass1234!", "device-b", "trace-single-5b");
         String sidA = SignedJWT.parse(loginA.get("tokens").get("accessToken").asString()).getJWTClaimsSet().getStringClaim("sid");
         String sidB = SignedJWT.parse(loginB.get("tokens").get("accessToken").asString()).getJWTClaimsSet().getStringClaim("sid");
-        outboxEventRepository.deleteAll();
 
         // 1. 비밀번호 변경 확인 토큰 발급 후 구 세션(sidA)으로 변경 요청 -> 401 UNAUTHENTICATED, B세션 유지
         String changeToken = issuePasswordVerificationToken(member.getSn(), "Pass1234!", "CHANGE_PASSWORD");
@@ -339,8 +363,25 @@ class SingleDeviceLoginIntegrationTest {
             .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
         assertValkeySession(member.getSn(), sidB, "USER", "device-b");
 
-        // 2. 활성 세션(sidB)으로 회원 탈퇴 -> 204, Valkey 세션 즉시 삭제, EVT-13 발행
+        // 2. 구 세션(sidA)으로 회원 탈퇴 요청 -> 401 UNAUTHENTICATED, B세션 유지, EVT-13 미발행
         String withdrawToken = issuePasswordVerificationToken(member.getSn(), "Pass1234!", "WITHDRAW");
+        mockMvc.perform(post("/api/v1/me/withdrawal")
+                .header("X-User-Id", String.valueOf(member.getSn()))
+                .header("X-User-Role", "USER")
+                .header("X-Session-Id", sidA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(jsonMapper.writeValueAsString(Map.of(
+                    "verificationToken", withdrawToken,
+                    "retentionConsent", true
+                ))))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+        assertValkeySession(member.getSn(), sidB, "USER", "device-b");
+        assertThat(outboxEventsFor(member.getSn()))
+            .extracting(OutboxEvent::getEventType)
+            .containsExactly(UserEvents.SESSION_REPLACED);
+
+        // 3. 활성 세션(sidB)으로 회원 탈퇴 -> 204, Valkey 세션 즉시 삭제, EVT-13 발행
         mockMvc.perform(post("/api/v1/me/withdrawal")
                 .header("X-User-Id", String.valueOf(member.getSn()))
                 .header("X-User-Role", "USER")
@@ -355,9 +396,9 @@ class SingleDeviceLoginIntegrationTest {
         assertThat(stringRedisTemplate.hasKey("session:" + member.getSn())).isFalse();
         assertThat(outboxEventsFor(member.getSn()))
             .extracting(OutboxEvent::getEventType)
-            .containsExactly(UserEvents.USER_WITHDRAWN);
+            .containsExactly(UserEvents.SESSION_REPLACED, UserEvents.USER_WITHDRAWN);
 
-        // 3. 탈퇴 후 B기기 Refresh 시도 -> 403 ACCOUNT_WITHDRAWN
+        // 4. 탈퇴 후 B기기 Refresh 시도 -> 403 ACCOUNT_WITHDRAWN
         mockMvc.perform(post("/api/v1/auth/token/refresh")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(jsonMapper.writeValueAsString(Map.of(
@@ -408,20 +449,93 @@ class SingleDeviceLoginIntegrationTest {
             assertThat(kakaoStatus).isIn(200, 503);
             assertThat(List.of(localStatus, kakaoStatus)).contains(200);
 
-            List<String> issuedSids = new java.util.ArrayList<>();
-            if (localStatus == 200) {
-                JsonNode body = jsonMapper.readTree(localRes.getResponse().getContentAsString());
-                issuedSids.add(SignedJWT.parse(body.get("tokens").get("accessToken").asString()).getJWTClaimsSet().getStringClaim("sid"));
-            }
-            if (kakaoStatus == 200) {
-                JsonNode body = jsonMapper.readTree(kakaoRes.getResponse().getContentAsString());
-                issuedSids.add(SignedJWT.parse(body.get("tokens").get("accessToken").asString()).getJWTClaimsSet().getStringClaim("sid"));
-            }
-
             Map<Object, Object> stored = stringRedisTemplate.opsForHash().entries("session:" + member.getSn());
             assertThat(stored).containsEntry("tokenType", "USER");
-            assertThat(issuedSids).contains((String) stored.get("sid"));
+            String finalSid = (String) stored.get("sid");
+
+            if (localStatus == 200 && kakaoStatus == 200) {
+                JsonNode localBody = jsonMapper.readTree(localRes.getResponse().getContentAsString());
+                JsonNode kakaoBody = jsonMapper.readTree(kakaoRes.getResponse().getContentAsString());
+                String localSid = SignedJWT.parse(localBody.get("tokens").get("accessToken").asString())
+                    .getJWTClaimsSet().getStringClaim("sid");
+                String kakaoSid = SignedJWT.parse(kakaoBody.get("tokens").get("accessToken").asString())
+                    .getJWTClaimsSet().getStringClaim("sid");
+                assertThat(localSid).isNotEqualTo(kakaoSid);
+                assertThat(finalSid).isIn(localSid, kakaoSid);
+
+                String winnerRefresh = finalSid.equals(localSid)
+                    ? localBody.get("tokens").get("refreshToken").asString()
+                    : kakaoBody.get("tokens").get("refreshToken").asString();
+                String loserRefresh = finalSid.equals(localSid)
+                    ? kakaoBody.get("tokens").get("refreshToken").asString()
+                    : localBody.get("tokens").get("refreshToken").asString();
+
+                // 패자 세션 Refresh는 SESSION_REPLACED, 승자 세션 Refresh는 200 OK
+                mockMvc.perform(post("/api/v1/auth/token/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonMapper.writeValueAsString(Map.of("refreshToken", loserRefresh))))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("SESSION_REPLACED"));
+                mockMvc.perform(post("/api/v1/auth/token/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonMapper.writeValueAsString(Map.of("refreshToken", winnerRefresh))))
+                    .andExpect(status().isOk());
+                assertThat(outboxEventsFor(member.getSn()))
+                    .extracting(OutboxEvent::getEventType)
+                    .containsExactly(UserEvents.SESSION_REPLACED);
+            } else {
+                MvcResult winner = localStatus == 200 ? localRes : kakaoRes;
+                MvcResult loser = localStatus == 503 ? localRes : kakaoRes;
+                JsonNode winnerBody = jsonMapper.readTree(winner.getResponse().getContentAsString());
+                JsonNode loserBody = jsonMapper.readTree(loser.getResponse().getContentAsString());
+                assertThat(loserBody.get("code").asString()).isEqualTo("UPSTREAM_UNAVAILABLE");
+
+                String winnerSid = SignedJWT.parse(winnerBody.get("tokens").get("accessToken").asString())
+                    .getJWTClaimsSet().getStringClaim("sid");
+                assertThat(finalSid).isEqualTo(winnerSid);
+                assertThat(outboxEventsFor(member.getSn())).isEmpty();
+
+                mockMvc.perform(post("/api/v1/auth/token/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonMapper.writeValueAsString(Map.of(
+                            "refreshToken", winnerBody.get("tokens").get("refreshToken").asString()
+                        ))))
+                    .andExpect(status().isOk());
+            }
         }
+    }
+
+    @Test
+    void 회원_생애주기_락이_선점된_상태에서_로그인_요청은_503으로_거절되고_기존_세션과_이벤트를_보존한다() throws Exception {
+        Member member = saveMemberWithLocalAndKakao(
+            "singledev7", "01082001007", "ci-single-dev-7", "Pass1234!", "kakao-single-7", MemberStatus.ACTIVE
+        );
+        when(kakaoOAuthClient.fetchKakaoUserId("kakao-code-lock", "app://callback")).thenReturn("kakao-single-7");
+
+        JsonNode loginA = performLocalLogin("singledev7", "Pass1234!", "device-lock-a", "trace-single-7a");
+        String sidA = SignedJWT.parse(loginA.get("tokens").get("accessToken").asString())
+            .getJWTClaimsSet().getStringClaim("sid");
+
+        String lockToken = "preempted-lock-token";
+        assertThat(memberSessionRepository.acquireMemberLifecycleLock(
+            member.getSn(), lockToken, Duration.ofSeconds(15)
+        )).isTrue();
+        try {
+            mockMvc.perform(post("/api/v1/auth/kakao/login")
+                    .header("X-Device-Id", "device-lock-b")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(jsonMapper.writeValueAsString(Map.of(
+                        "authorizationCode", "kakao-code-lock",
+                        "redirectUri", "app://callback"
+                    ))))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("UPSTREAM_UNAVAILABLE"));
+        } finally {
+            memberSessionRepository.releaseMemberLifecycleLock(member.getSn(), lockToken);
+        }
+
+        assertValkeySession(member.getSn(), sidA, "USER", "device-lock-a");
+        assertThat(outboxEventsFor(member.getSn())).isEmpty();
     }
 
     private List<OutboxEvent> outboxEventsFor(Long memberSn) {
