@@ -16,6 +16,10 @@ import com.br.user.config.KakaoClientConfig;
 import com.br.user.config.KakaoProperties;
 import com.br.user.service.UserErrorCode;
 import java.net.SocketTimeoutException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -145,5 +149,65 @@ class HttpKakaoOAuthClientTest {
         assertThatThrownBy(() -> mock.fetchKakaoUserId("upstream-error-test"))
             .isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+    }
+
+    @Test
+    void 동시_호출_상한을_초과하면_외부_호출_없이_503을_반환하고_완료_후_슬롯을_회수한다() throws Exception {
+        CountDownLatch inFlight = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        RestClient.Builder blockingBuilder = RestClient.builder().baseUrl("https://kapi.kakao.com");
+        MockRestServiceServer blockingServer = MockRestServiceServer.bindTo(blockingBuilder).build();
+        blockingServer.expect(requestTo(TOKEN_INFO_URL))
+            .andRespond(req -> {
+                inFlight.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return withSuccess("{\"id\":1001,\"app_id\":123456}", MediaType.APPLICATION_JSON).createResponse(req);
+            });
+        blockingServer.expect(requestTo(TOKEN_INFO_URL))
+            .andRespond(withSuccess("{\"id\":1002,\"app_id\":123456}", MediaType.APPLICATION_JSON));
+
+        var limitedClient = new HttpKakaoOAuthClient(
+            blockingBuilder.build(), new KakaoProperties(null, APP_ID, null, null), 1
+        );
+
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            Future<String> first = executor.submit(() -> limitedClient.fetchKakaoUserId("token-1"));
+            assertThat(inFlight.await(5, TimeUnit.SECONDS)).isTrue();
+
+            assertThatThrownBy(() -> limitedClient.fetchKakaoUserId("token-overflow"))
+                .isInstanceOfSatisfying(BusinessException.class,
+                    e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+
+            release.countDown();
+            assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo("1001");
+        }
+
+        // 앞선 호출 완료 후 슬롯이 반환되어 후속 호출은 정상 통과
+        assertThat(limitedClient.fetchKakaoUserId("token-2")).isEqualTo("1002");
+        blockingServer.verify();
+    }
+
+    @Test
+    void 카카오_외부_호출_예외_발생_후에도_동시_호출_슬롯이_반환되어_후속_요청이_통과한다() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://kapi.kakao.com");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo(TOKEN_INFO_URL))
+            .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+        server.expect(requestTo(TOKEN_INFO_URL))
+            .andRespond(withSuccess("{\"id\":2001,\"app_id\":123456}", MediaType.APPLICATION_JSON));
+
+        var limitedClient = new HttpKakaoOAuthClient(
+            builder.build(), new KakaoProperties(null, APP_ID, null, null), 1
+        );
+
+        assertThatThrownBy(() -> limitedClient.fetchKakaoUserId("token-fail"))
+            .isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+        assertThat(limitedClient.fetchKakaoUserId("token-ok")).isEqualTo("2001");
+        server.verify();
     }
 }

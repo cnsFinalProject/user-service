@@ -125,7 +125,10 @@ public class SignupService {
         // 1단계: 비밀번호 정책(8자 이상, 소문자/숫자/특수문자, UTF-8 72바이트 이하) 및 확인 일치 검증
         PasswordPolicyValidator.validate(request.password(), request.passwordConfirm());
 
-        // 2단계: DB에 이미 유효하게 점유된 아이디인지 확인 (7일 지난 PENDING은 재가입 허용)
+        // 2단계: Valkey 임시 예약 및 DB 점유 여부를 BCrypt·JWT 서명 전에 선검증해 중복 요청의 CPU 소모를 차단한다
+        if (signupReservationRepository.existsReservedLoginId(request.loginId())) {
+            throw new BusinessException(UserErrorCode.LOGIN_ID_TAKEN);
+        }
         if (isLoginIdOccupiedInDb(request.loginId())) {
             throw new BusinessException(UserErrorCode.LOGIN_ID_TAKEN);
         }
