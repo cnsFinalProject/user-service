@@ -130,7 +130,7 @@ class SingleDeviceLoginIntegrationTest {
         Member member = saveMemberWithLocalAndKakao(
             "singledev1", "01082001001", "ci-single-dev-1", "Pass1234!", "kakao-single-1", MemberStatus.ACTIVE
         );
-        when(kakaoOAuthClient.fetchKakaoUserId("kakao-code-b", "app://callback")).thenReturn("kakao-single-1");
+        when(kakaoOAuthClient.fetchKakaoUserId("kakao-token-b")).thenReturn("kakao-single-1");
 
         // 1. A기기 일반 로그인 (API-USR-11)
         JsonNode loginA = performLocalLogin("singledev1", "Pass1234!", "device-a", "trace-single-1a");
@@ -146,7 +146,7 @@ class SingleDeviceLoginIntegrationTest {
         assertThat(outboxEventsFor(member.getSn())).isEmpty();
 
         // 2. B기기 카카오 로그인 (API-USR-14) -> A기기 세션 교체 + EVT-12 발행
-        JsonNode loginB = performKakaoLogin("kakao-code-b", "device-b", "trace-single-1b");
+        JsonNode loginB = performKakaoLogin("kakao-token-b", "device-b", "trace-single-1b");
         assertThat(loginB.get("status").asString()).isEqualTo("ACTIVE");
         assertThat(loginB.get("replacedOtherDevice").asBoolean()).isTrue();
 
@@ -231,9 +231,9 @@ class SingleDeviceLoginIntegrationTest {
         Member member = saveMemberWithLocalAndKakao(
             "singledev2", "01082001002", "ci-single-dev-2", "Pass1234!", "kakao-single-2", MemberStatus.ACTIVE
         );
-        when(kakaoOAuthClient.fetchKakaoUserId("kakao-code-2", "app://callback")).thenReturn("kakao-single-2");
+        when(kakaoOAuthClient.fetchKakaoUserId("kakao-token-2")).thenReturn("kakao-single-2");
 
-        JsonNode loginB = performKakaoLogin("kakao-code-2", "device-b", "trace-single-2b");
+        JsonNode loginB = performKakaoLogin("kakao-token-2", "device-b", "trace-single-2b");
         JsonNode loginA = performLocalLogin("singledev2", "Pass1234!", "device-a", "trace-single-2a");
 
         assertThat(loginA.get("replacedOtherDevice").asBoolean()).isTrue();
@@ -413,7 +413,7 @@ class SingleDeviceLoginIntegrationTest {
         Member member = saveMemberWithLocalAndKakao(
             "singledev6", "01082001006", "ci-single-dev-6", "Pass1234!", "kakao-single-6", MemberStatus.ACTIVE
         );
-        when(kakaoOAuthClient.fetchKakaoUserId("kakao-code-race", "app://callback")).thenReturn("kakao-single-6");
+        when(kakaoOAuthClient.fetchKakaoUserId("kakao-token-race")).thenReturn("kakao-single-6");
 
         CyclicBarrier barrier = new CyclicBarrier(2);
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
@@ -434,8 +434,7 @@ class SingleDeviceLoginIntegrationTest {
                         .header("X-Device-Id", "device-race-b")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(jsonMapper.writeValueAsString(Map.of(
-                            "authorizationCode", "kakao-code-race",
-                            "redirectUri", "app://callback"
+                            "accessToken", "kakao-token-race"
                         ))))
                     .andReturn();
             });
@@ -510,7 +509,7 @@ class SingleDeviceLoginIntegrationTest {
         Member member = saveMemberWithLocalAndKakao(
             "singledev7", "01082001007", "ci-single-dev-7", "Pass1234!", "kakao-single-7", MemberStatus.ACTIVE
         );
-        when(kakaoOAuthClient.fetchKakaoUserId("kakao-code-lock", "app://callback")).thenReturn("kakao-single-7");
+        when(kakaoOAuthClient.fetchKakaoUserId("kakao-token-lock")).thenReturn("kakao-single-7");
 
         JsonNode loginA = performLocalLogin("singledev7", "Pass1234!", "device-lock-a", "trace-single-7a");
         String sidA = SignedJWT.parse(loginA.get("tokens").get("accessToken").asString())
@@ -525,8 +524,7 @@ class SingleDeviceLoginIntegrationTest {
                     .header("X-Device-Id", "device-lock-b")
                     .contentType(MediaType.APPLICATION_JSON)
                     .content(jsonMapper.writeValueAsString(Map.of(
-                        "authorizationCode", "kakao-code-lock",
-                        "redirectUri", "app://callback"
+                        "accessToken", "kakao-token-lock"
                     ))))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value("UPSTREAM_UNAVAILABLE"));
@@ -559,14 +557,13 @@ class SingleDeviceLoginIntegrationTest {
         return jsonMapper.readTree(result.getResponse().getContentAsString());
     }
 
-    private JsonNode performKakaoLogin(String authCode, String deviceId, String traceId) throws Exception {
+    private JsonNode performKakaoLogin(String accessToken, String deviceId, String traceId) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/v1/auth/kakao/login")
                 .header("X-Device-Id", deviceId)
                 .header("X-Trace-Id", traceId)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(jsonMapper.writeValueAsString(Map.of(
-                    "authorizationCode", authCode,
-                    "redirectUri", "app://callback"
+                    "accessToken", accessToken
                 ))))
             .andExpect(status().isOk())
             .andReturn();
