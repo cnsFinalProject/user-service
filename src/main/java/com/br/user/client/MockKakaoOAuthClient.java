@@ -14,14 +14,14 @@ import org.springframework.stereotype.Component;
 public class MockKakaoOAuthClient implements KakaoOAuthClient {
 
     @Override
-    public String fetchKakaoUserId(String authorizationCode, String redirectUri) {
-        if (authorizationCode.startsWith("invalid")) {
+    public String fetchKakaoUserId(String accessToken) {
+        if (accessToken == null || accessToken.isBlank() || accessToken.startsWith("invalid")) {
             throw new BusinessException(UserErrorCode.KAKAO_AUTH_FAILED);
         }
-        if (authorizationCode.startsWith("upstream-error")) {
+        if (accessToken.startsWith("upstream-error")) {
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
-        UUID id = UUID.nameUUIDFromBytes(authorizationCode.getBytes(StandardCharsets.UTF_8));
+        UUID id = UUID.nameUUIDFromBytes(accessToken.getBytes(StandardCharsets.UTF_8));
         return new BigInteger(id.toString().replace("-", ""), 16).toString();
     }
 }

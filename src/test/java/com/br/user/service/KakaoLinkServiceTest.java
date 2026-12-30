@@ -18,7 +18,6 @@ import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.common.error.ErrorCode;
 import com.br.user.client.KakaoOAuthClient;
-import com.br.user.config.KakaoProperties;
 import com.br.user.dto.KakaoLinkRequest;
 import com.br.user.entity.CredentialType;
 import com.br.user.entity.Member;
@@ -28,7 +27,6 @@ import com.br.user.repository.MemberCredentialRepository;
 import com.br.user.repository.MemberRepository;
 import com.br.user.repository.MemberSessionRepository;
 import com.br.user.repository.MemberSessionRepository.SessionSnapshot;
-import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,10 +46,7 @@ class KakaoLinkServiceTest {
 
     private static final AuthUser USER = new AuthUser(10L, UserRole.USER, null, null);
     private static final String SESSION_ID = "sid-current";
-    private static final KakaoLinkRequest REQUEST = new KakaoLinkRequest("test-code", "app://callback");
-    private static final KakaoProperties PROPERTIES = new KakaoProperties(
-        null, null, "test-key", "", null, null, List.of("app://callback")
-    );
+    private static final KakaoLinkRequest REQUEST = new KakaoLinkRequest("test-access-token");
     private static final SessionSnapshot ACTIVE_SESSION = new SessionSnapshot(
         SESSION_ID, "USER", "device-1"
     );
@@ -68,7 +63,7 @@ class KakaoLinkServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new KakaoLinkService(kakao, PROPERTIES, new KakaoLinkPersistenceService(members, credentials), sessions);
+        service = new KakaoLinkService(kakao, new KakaoLinkPersistenceService(members, credentials), sessions);
         lenient().when(sessions.findSession(10L)).thenReturn(Optional.of(ACTIVE_SESSION));
         lenient().when(sessions.acquireMemberLifecycleLock(eq(10L), anyString(), any())).thenReturn(true);
         lenient().when(sessions.isMemberLifecycleLockHeldBy(eq(10L), anyString())).thenReturn(true);
@@ -86,7 +81,7 @@ class KakaoLinkServiceTest {
         assertThat(saved.getValue().getOffrMbrNo()).isEqualTo("999");
         assertThat(saved.getValue().getLgnId()).isNull();
         assertThat(saved.getValue().getPswdHash()).isNull();
-        assertThat(REQUEST.toString()).doesNotContain(REQUEST.authorizationCode());
+        assertThat(REQUEST.toString()).doesNotContain(REQUEST.accessToken());
     }
 
     @Test
@@ -103,15 +98,6 @@ class KakaoLinkServiceTest {
         assertThatThrownBy(() -> service.link(USER, " ", REQUEST))
             .isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UNAUTHENTICATED));
-        verifyNoInteractions(members, credentials, kakao, sessions);
-    }
-
-    @Test
-    void 허용되지_않은_리다이렉트_주소는_카카오_호출_전에_400을_반환한다() {
-        var disallowed = new KakaoLinkRequest("test-code", "https://evil.example/callback");
-        assertThatThrownBy(() -> service.link(USER, SESSION_ID, disallowed))
-            .isInstanceOfSatisfying(BusinessException.class,
-                e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.VALIDATION_FAILED));
         verifyNoInteractions(members, credentials, kakao, sessions);
     }
 
@@ -134,7 +120,7 @@ class KakaoLinkServiceTest {
     @Test
     void 카카오_외부_호출_도중_세션이_교체되면_저장하지_않고_401을_반환한다() {
         when(members.findById(10L)).thenReturn(member(MemberStatus.ACTIVE));
-        when(kakao.fetchKakaoUserId("test-code", "app://callback")).thenReturn("999");
+        when(kakao.fetchKakaoUserId("test-access-token")).thenReturn("999");
         SessionSnapshot replaced = new SessionSnapshot("sid-new-device", "USER", "device-2");
         when(sessions.findSession(10L)).thenReturn(Optional.of(ACTIVE_SESSION), Optional.of(replaced));
 
@@ -147,7 +133,7 @@ class KakaoLinkServiceTest {
     @Test
     void 카카오_외부_호출_도중_로그아웃되면_저장하지_않고_401을_반환한다() {
         when(members.findById(10L)).thenReturn(member(MemberStatus.ACTIVE));
-        when(kakao.fetchKakaoUserId("test-code", "app://callback")).thenReturn("999");
+        when(kakao.fetchKakaoUserId("test-access-token")).thenReturn("999");
         when(sessions.findSession(10L)).thenReturn(Optional.of(ACTIVE_SESSION), Optional.empty());
 
         assertFailure(CommonErrorCode.UNAUTHENTICATED);
@@ -181,7 +167,7 @@ class KakaoLinkServiceTest {
     @Test
     void 카카오_인증_실패시_저장하지_않는다() {
         when(members.findById(10L)).thenReturn(member(MemberStatus.ACTIVE));
-        when(kakao.fetchKakaoUserId("test-code", "app://callback"))
+        when(kakao.fetchKakaoUserId("test-access-token"))
             .thenThrow(new BusinessException(UserErrorCode.KAKAO_AUTH_FAILED));
         assertFailure(UserErrorCode.KAKAO_AUTH_FAILED);
         verify(members, never()).findByIdForUpdate(10L);
@@ -221,7 +207,7 @@ class KakaoLinkServiceTest {
 
     private void prepareLink(MemberStatus finalStatus) {
         when(members.findById(10L)).thenReturn(member(MemberStatus.ACTIVE));
-        when(kakao.fetchKakaoUserId("test-code", "app://callback")).thenReturn("999");
+        when(kakao.fetchKakaoUserId("test-access-token")).thenReturn("999");
         when(members.findByIdForUpdate(10L)).thenReturn(member(finalStatus));
     }
 

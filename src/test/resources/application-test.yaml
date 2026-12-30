@@ -5,6 +5,3 @@ br:
 user:
   pending-expiration:
     fixed-delay-ms: 86400000
-
-kakao:
-  allowed-redirect-uris: app://callback,baroborrow://oauth/kakao,baroborrow://kakao

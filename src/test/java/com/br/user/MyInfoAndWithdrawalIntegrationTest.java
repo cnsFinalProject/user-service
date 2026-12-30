@@ -121,7 +121,7 @@ class MyInfoAndWithdrawalIntegrationTest {
             memberSn, "sid-kakao-link-1", "rt-hash", "USER", now.plus(Duration.ofDays(1)), now
         );
         String body = """
-            {"authorizationCode":"mock-kakao-code","redirectUri":"app://callback"}
+            {"accessToken":"mock-kakao-token"}
             """;
         mockMvc.perform(post("/api/v1/auth/kakao/login").contentType(MediaType.APPLICATION_JSON).content(body))
             .andExpect(status().isNotFound())
@@ -166,7 +166,7 @@ class MyInfoAndWithdrawalIntegrationTest {
         memberSessionRepository.saveSession(owner, "sid-owner", "rt-hash", "USER", now.plus(Duration.ofDays(1)), now);
         memberSessionRepository.saveSession(other, "sid-other", "rt-hash", "USER", now.plus(Duration.ofDays(1)), now);
         String body = """
-            {"authorizationCode":"mock-kakao-duplicate","redirectUri":"app://callback"}
+            {"accessToken":"mock-kakao-duplicate"}
             """;
         mockMvc.perform(post("/api/v1/me/social/kakao")
                 .header("X-User-Id", owner).header("X-User-Role", "USER").header("X-Session-Id", "sid-owner")
@@ -197,7 +197,7 @@ class MyInfoAndWithdrawalIntegrationTest {
             memberSn, "sid-active-new", "rt-hash", "USER", now.plus(Duration.ofDays(1)), now
         );
         String body = """
-            {"authorizationCode":"mock-kakao-stale","redirectUri":"app://callback"}
+            {"accessToken":"mock-kakao-stale"}
             """;
 
         // 다른 기기 로그인으로 교체된 이전 세션 ID 요청은 401 거절

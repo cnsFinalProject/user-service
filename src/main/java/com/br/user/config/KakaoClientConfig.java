@@ -15,25 +15,13 @@ import org.springframework.web.client.RestClient;
 public class KakaoClientConfig {
 
     @Bean
-    public RestClient kauthRestClient(KakaoProperties properties) {
-        return buildClient(properties.authBaseUrl(), properties);
-    }
-
-    @Bean
     public RestClient kapiRestClient(KakaoProperties properties) {
-        return buildClient(properties.apiBaseUrl(), properties);
-    }
-
-    private static RestClient buildClient(String baseUrl, KakaoProperties properties) {
-        if (properties.restApiKey().isBlank()) {
-            throw new IllegalStateException("카카오 REST API 키가 필요합니다.");
-        }
-        if (properties.allowedRedirectUris().isEmpty()) {
-            throw new IllegalStateException("카카오 허용 리다이렉트 주소(KAKAO_ALLOWED_REDIRECT_URIS)가 필요합니다.");
+        if (properties.appId() == null || properties.appId() <= 0) {
+            throw new IllegalStateException("카카오 앱 ID(KAKAO_APP_ID)가 필요합니다.");
         }
         final URI uri;
         try {
-            uri = URI.create(baseUrl);
+            uri = URI.create(properties.apiBaseUrl());
         } catch (IllegalArgumentException e) {
             throw new IllegalStateException("카카오 서버 주소 형식이 올바르지 않습니다.");
         }
@@ -47,6 +35,6 @@ public class KakaoClientConfig {
             .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
         factory.setReadTimeout(properties.readTimeout());
-        return RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+        return RestClient.builder().baseUrl(properties.apiBaseUrl()).requestFactory(factory).build();
     }
 }
